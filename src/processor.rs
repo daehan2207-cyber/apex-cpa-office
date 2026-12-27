@@ -236,6 +236,7 @@ impl OfficeState {
             },
             angle_stats: default_angle_stats(),
             trending_keywords: Vec::new(),
+            gemini_config: crate::models::GeminiConfig::default(),
         };
         state.push_log(
             "한대표(CEO)",

@@ -26,7 +26,8 @@ use tokio::sync::RwLock;
 
 use crate::models::{
     Campaign, CampaignStatus, EngineConfigPayload, HireStaffPayload, InjectOfferPayload,
-    OfficeState, UpdateAutoSchedulePayload, UpdatePublishConfigPayload, UpdateStaffPayload,
+    OfficeState, UpdateAutoSchedulePayload, UpdateGeminiConfigPayload, UpdatePublishConfigPayload,
+    UpdateStaffPayload,
 };
 use crate::storage::{Credentials, DurableOffice, SavedOffice};
 
@@ -109,6 +110,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .route("/api/firebase-config", get(serve_firebase_config))
         .route("/api/state", get(get_state))
         .route("/api/trends/refresh", post(refresh_trends))
+        .route("/api/gemini-config", post(update_gemini_config))
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -728,7 +730,8 @@ async fn inject_offer(
             Ok(offer)
         })
         .transpose()?;
-    ctx.office
+    let created = ctx
+        .office
         .update(|state| {
             if let Some(url) = payload
                 .as_ref()
@@ -738,10 +741,7 @@ async fn inject_offer(
                     return Err(StatusCode::CONFLICT);
                 }
             }
-            Ok((
-                StatusCode::CREATED,
-                Json(state.office.inject_sample_offer(payload.clone())),
-            ))
+            Ok(state.office.inject_sample_offer(payload.clone()))
         })
         .await
         .map_err(|status| {
@@ -753,7 +753,13 @@ async fn inject_offer(
                     "오퍼 저장 실패"
                 },
             )
-        })
+        })?;
+    let bg_ctx = ctx.clone();
+    let camp_id = created.id.clone();
+    tokio::spawn(async move {
+        enhance_campaign_with_gemini(&bg_ctx, &camp_id).await;
+    });
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 async fn change_campaign(
@@ -1081,4 +1087,136 @@ async fn refresh_trends(
             Ok(Json(collected.clone()))
         })
         .await
+}
+
+async fn update_gemini_config(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateGeminiConfigPayload>,
+) -> Result<Json<models::GeminiConfig>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            if let Some(key) = payload.api_key.as_deref() {
+                let cleaned = key.trim().to_string();
+                if !cleaned.is_empty() {
+                    state.credentials.gemini = cleaned;
+                    state.office.gemini_config.key_set = true;
+                }
+            }
+            if let Some(en) = payload.enabled {
+                state.office.gemini_config.enabled = en;
+            }
+            if let Some(limit) = payload.daily_limit {
+                state.office.gemini_config.daily_limit = limit.clamp(1, 200);
+            }
+            state.office.push_log(
+                "강카피(Gemini)",
+                format!(
+                    "Gemini AI 설정 저장 완료 (활성: {}, 일일 한도: {}회)",
+                    state.office.gemini_config.enabled, state.office.gemini_config.daily_limit
+                ),
+                "info",
+            );
+            Ok(Json(state.office.gemini_config.clone()))
+        })
+        .await
+}
+
+pub(crate) async fn enhance_campaign_with_gemini(ctx: &AppContext, camp_id: &str) {
+    let (api_key, camp_opt) = ctx
+        .office
+        .read(|state| {
+            let cfg = &state.office.gemini_config;
+            let key = std::env::var("GEMINI_API_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| state.credentials.gemini.clone());
+            if !cfg.enabled || key.is_empty() || cfg.calls_today >= cfg.daily_limit {
+                return (String::new(), None);
+            }
+            let camp = state
+                .office
+                .campaigns
+                .iter()
+                .find(|c| c.id == camp_id)
+                .cloned();
+            (key, camp)
+        })
+        .await;
+
+    let Some(camp) = camp_opt else { return };
+    if api_key.is_empty() {
+        return;
+    }
+
+    let is_kr = camp
+        .title
+        .chars()
+        .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    let lang = if is_kr { "Korean" } else { "English" };
+    let disclosure = if is_kr {
+        "※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다."
+    } else {
+        "Disclosure: This post contains affiliate links."
+    };
+
+    let prompt = format!(
+        "You are an elite performance marketer. Write a concise, high-converting {lang} post (max 240 chars) and a 15-second short-form video script for:\nProduct: {title}\nCategory: {cat}\nPsychological Angle: {angle}\nTrend Keyword: {trend}\nRules: No exaggerated claims (no '100%', 'guaranteed', '무조건', '완치'). Must end the post with: {disclosure}\nRespond ONLY as valid JSON: {{\"copy_draft\": \"...\", \"shortform_script\": \"...\"}}",
+        lang = lang,
+        title = camp.title,
+        cat = camp.category,
+        angle = camp.angle,
+        trend = camp.trend_keyword.as_deref().unwrap_or("none"),
+        disclosure = disclosure
+    );
+
+    let res = ctx
+        .http
+        .post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+        .header("x-goog-api-key", &api_key)
+        .json(&json!({
+            "contents": [{ "parts": [{ "text": prompt }] }],
+            "generationConfig": { "responseMimeType": "application/json", "temperature": 0.7 }
+        }))
+        .send()
+        .await;
+
+    let Ok(resp) = res else { return };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return;
+    };
+    let Some(text) = body["candidates"][0]["content"]["parts"][0]["text"].as_str() else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let new_copy = parsed["copy_draft"].as_str().map(String::from);
+    let new_script = parsed["shortform_script"].as_str().map(String::from);
+
+    let _ = ctx
+        .office
+        .update(|state| {
+            state.office.gemini_config.calls_today += 1;
+            if let Some(c) = state.office.campaigns.iter_mut().find(|c| c.id == camp_id) {
+                if let Some(copy) = &new_copy {
+                    c.copy_draft = copy.clone();
+                }
+                if let Some(script) = &new_script {
+                    c.media.shortform_script = script.clone();
+                }
+                c.qa_checks = processor::evaluate_qa(c);
+            }
+            state.office.push_log(
+                "강카피(Gemini)",
+                format!("✨ {} Gemini 2.5 Flash 고전환 카피·대본 업그레이드 완료", camp_id),
+                "success",
+            );
+            Ok(())
+        })
+        .await;
 }

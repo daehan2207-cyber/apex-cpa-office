@@ -354,6 +354,22 @@
             <div class="muted" style="margin-top:8px;">S2S Postback URL (CPA 네트워크에 등록):<br><code>/postback?subid={sub_id}&payout={payout}</code></div>
           </div>
         </div>
+
+        <form id="gemini-form" class="subcard" style="display:flex; flex-direction:column; gap:10px;">
+          <label class="row" style="justify-content:flex-start; cursor:pointer;">
+            <input id="gem-enabled" type="checkbox" style="width:auto;" />
+            <strong>✨ Gemini 2.5 Flash 카피 고도화 (월 1만원 이하 예산 보호 모드)</strong>
+          </label>
+          <div class="muted">API 키는 서버 내부에만 암호화·격리 저장되며, 브라우저나 GitHub에는 절대 노출되지 않습니다.</div>
+          <div class="grid-2">
+            <input id="gem-key" type="password" placeholder="Google Gemini API Key (변경 시에만 입력)" />
+            <input id="gem-limit" type="number" min="1" max="200" value="30" placeholder="일일 최대 호출 횟수 (기본 30회)" />
+          </div>
+          <div class="row" style="justify-content:flex-start; gap:10px;">
+            <button type="submit" class="primary">Gemini 설정 저장</button>
+            <span id="gem-status" class="muted"></span>
+          </div>
+        </form>
       </div>
     </section>
 
@@ -542,6 +558,12 @@
         document.getElementById('auto-daily-limit').value = ac.daily_limit;
         document.getElementById('auto-interval').value = ac.interval_minutes;
         document.getElementById('auto-status-msg').textContent = `상태: ${ac.last_feed_status} (오늘 ${ac.published_today}/${ac.daily_limit}건)`;
+      }
+      const gc = appState.gemini_config;
+      if (gc) {
+        document.getElementById('gem-enabled').checked = gc.enabled;
+        document.getElementById('gem-limit').value = gc.daily_limit;
+        document.getElementById('gem-status').textContent = `${gc.key_set ? '✅ API 키 저장됨' : '⚠️ API 키 미설정'} · 오늘 ${gc.calls_today}/${gc.daily_limit}회 사용`;
       }
     }
 
@@ -1017,6 +1039,22 @@
       const geo = document.getElementById('trend-geo').value;
       await apiFetch(`/api/trends/refresh?geo=${encodeURIComponent(geo)}`, { method: 'POST' });
       await fetchState();
+    });
+
+    document.getElementById('gemini-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/gemini-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('gem-enabled').checked,
+          api_key: document.getElementById('gem-key').value || null,
+          daily_limit: Number(document.getElementById('gem-limit').value)
+        })
+      });
+      document.getElementById('gem-key').value = '';
+      await fetchState();
+      syncPublishForm();
     });
 
     const modal = document.getElementById('hire-modal');

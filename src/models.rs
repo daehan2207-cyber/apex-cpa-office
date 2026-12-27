@@ -166,6 +166,25 @@ pub struct AutoScheduleConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeminiConfig {
+    pub enabled: bool,
+    pub key_set: bool,
+    pub daily_limit: u32,
+    pub calls_today: u32,
+}
+
+impl Default for GeminiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            key_set: false,
+            daily_limit: 30,
+            calls_today: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficeState {
     pub running: bool,
     pub manual_qa: bool,
@@ -183,6 +202,8 @@ pub struct OfficeState {
     pub angle_stats: Vec<AngleStat>,
     #[serde(default)]
     pub trending_keywords: Vec<String>,
+    #[serde(default)]
+    pub gemini_config: GeminiConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -234,6 +255,13 @@ pub struct UpdateAutoSchedulePayload {
     pub feed_url: Option<String>,
     pub daily_limit: Option<u32>,
     pub interval_minutes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateGeminiConfigPayload {
+    pub enabled: Option<bool>,
+    pub api_key: Option<String>,
+    pub daily_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

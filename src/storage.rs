@@ -19,6 +19,8 @@ type StorageError = Box<dyn std::error::Error + Send + Sync>;
 pub struct Credentials {
     pub telegram: String,
     pub wordpress: String,
+    #[serde(default)]
+    pub gemini: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
