@@ -23,6 +23,7 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 WEBHOOK_TOKEN = os.environ.get("APEX_WEBHOOK_TOKEN", "")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 
 
 def safe_campaign_id(raw_id: str) -> str:
@@ -84,6 +85,138 @@ def enhance_with_local_ollama(title: str, script: str) -> str:
     except Exception:
         pass
     return script
+WAN_MODEL = os.environ.get("WAN_MODEL", "wan2.2_ti2v_5B_fp8_scaled.safetensors")
+WAN_CLIP = os.environ.get("WAN_CLIP", "umt5_xxl_fp8_e4m3fn_scaled.safetensors")
+WAN_VAE = os.environ.get("WAN_VAE", "wan2.2_vae.safetensors")
+WAN_STEPS = int(os.environ.get("WAN_STEPS", "6"))
+WAN_TIMEOUT = int(os.environ.get("WAN_TIMEOUT", "240"))
+
+
+def is_comfyui_running() -> bool:
+    try:
+        with urllib.request.urlopen(f"{COMFYUI_URL}/system_stats", timeout=1.5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def generate_comfyui_wan_broll(
+    title: str,
+    category: str,
+    out_video: pathlib.Path,
+) -> bool:
+    """로컬 ComfyUI(Wan 2.2)가 실행 중이면 5초 세로형 B-roll AI 영상을 무료 생성"""
+    if os.environ.get("APEX_DISABLE_COMFYUI", "0") == "1" or not is_comfyui_running():
+        return False
+
+    import time
+    import urllib.parse
+
+    prompt_text = (
+        f"Cinematic commercial product showcase video for {title} ({category}), "
+        f"sleek modern studio lighting, smooth camera orbit, shallow depth of field, "
+        f"high contrast dark navy and emerald rim light, photorealistic, 4k"
+    )
+    workflow = {
+        "1": {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": WAN_CLIP, "type": "wan", "device": "default"},
+        },
+        "2": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": prompt_text, "clip": ["1", 0]},
+        },
+        "3": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": "blurry, distorted text, watermark, low quality, static", "clip": ["1", 0]},
+        },
+        "4": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": WAN_MODEL, "weight_dtype": "fp8_e4m3fn"},
+        },
+        "5": {
+            "class_type": "VAELoader",
+            "inputs": {"vae_name": WAN_VAE},
+        },
+        "6": {
+            "class_type": "EmptyHunyuanLatentVideo",
+            "inputs": {"width": 480, "height": 832, "length": 81, "batch_size": 1},
+        },
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": int(time.time()) % 1000000,
+                "steps": WAN_STEPS,
+                "cfg": 1.0 if WAN_STEPS <= 8 else 5.0,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["4", 0],
+                "positive": ["2", 0],
+                "negative": ["3", 0],
+                "latent_image": ["6", 0],
+            },
+        },
+        "8": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["7", 0], "vae": ["5", 0]},
+        },
+        "9": {
+            "class_type": "SaveAnimatedWEBP",
+            "inputs": {
+                "images": ["8", 0],
+                "filename_prefix": "apex_wan22",
+                "fps": 16.0,
+                "lossless": False,
+                "quality": 85,
+                "method": "default",
+            },
+        },
+    }
+    try:
+        req = urllib.request.Request(
+            f"{COMFYUI_URL}/prompt",
+            data=json.dumps({"prompt": workflow}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            prompt_id = json.loads(resp.read().decode("utf-8"))["prompt_id"]
+        print(f"[Wan 2.2] ComfyUI AI 배경 영상 생성 시작 (prompt_id={prompt_id}, steps={WAN_STEPS})")
+
+        deadline = time.time() + WAN_TIMEOUT
+        while time.time() < deadline:
+            time.sleep(3)
+            with urllib.request.urlopen(f"{COMFYUI_URL}/history/{prompt_id}", timeout=5) as hresp:
+                hist = json.loads(hresp.read().decode("utf-8"))
+                if prompt_id in hist:
+                    outputs = hist[prompt_id].get("outputs", {})
+                    for node_out in outputs.values():
+                        items = node_out.get("images") or node_out.get("videos") or node_out.get("gifs") or []
+                        if items:
+                            item = items[0]
+                            qs = urllib.parse.urlencode({
+                                "filename": item["filename"],
+                                "subfolder": item.get("subfolder", ""),
+                                "type": item.get("type", "output"),
+                            })
+                            with urllib.request.urlopen(f"{COMFYUI_URL}/view?{qs}", timeout=20) as vresp:
+                                raw_path = out_video.with_suffix(".webp" if item["filename"].endswith(".webp") else ".mp4")
+                                raw_path.write_bytes(vresp.read())
+                            subprocess.run(
+                                [
+                                    "ffmpeg", "-y", "-i", str(raw_path),
+                                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.12:contrast=1.08",
+                                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_video),
+                                ],
+                                check=True,
+                                capture_output=True,
+                            )
+                            print(f"[Wan 2.2] AI 배경 클립 생성 완료: {out_video}")
+                            return True
+    except Exception as exc:
+        print(f"[Wan 2.2] ComfyUI 생성 건너뜀 -> 모션 그래픽 배경 사용 ({exc})")
+    return False
 
 
 def find_font_path() -> str | None:
@@ -100,91 +233,142 @@ def find_font_path() -> str | None:
     return None
 
 
-def generate_visual_poster(
-    out_png: pathlib.Path,
+def generate_motion_backdrop(out_png: pathlib.Path) -> bool:
+    """Ken Burns 카메라 줌/팬용 고해상도(1440x2560) 입체 배경 생성"""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return False
+
+    W, H = 1440, 2560
+    img = Image.new("RGB", (W, H), "#070b14")
+    draw = ImageDraw.Draw(img)
+
+    for y in range(H):
+        t = y / H
+        r = int(7 + 16 * (1 - abs(t - 0.35)))
+        g = int(12 + 28 * (1 - abs(t - 0.5)))
+        b = int(26 + 52 * (1 - abs(t - 0.3)))
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+
+    # 다층 글로우 오브 & 테크 그리드 라인
+    draw.ellipse([780, -180, 1620, 660], fill="#172554")
+    draw.ellipse([-260, 720, 520, 1500], fill="#0f2942")
+    draw.ellipse([540, 1650, 1500, 2610], fill="#064e3b")
+    for gx in range(0, W, 120):
+        draw.line([(gx, 0), (gx, H)], fill="#111b2e", width=2)
+    for gy in range(0, H, 120):
+        draw.line([(0, gy), (W, gy)], fill="#111b2e", width=2)
+
+    img.save(out_png)
+    return True
+
+
+def generate_scene_overlays(
+    out_dir: pathlib.Path,
+    cid: str,
     title: str,
     category: str,
     payout: int,
     is_korean: bool,
-) -> bool:
-    """Pillow로 1080x1920 세로형 고화질 쇼츠 카드 배경 PNG 생성"""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        return False
+) -> list[pathlib.Path]:
+    """3단계 타임라인 투명 RGBA HUD 오버레이 생성 (Scene 1: 훅 / Scene 2: 비교카드 / Scene 3: CTA)"""
+    from PIL import Image, ImageDraw, ImageFont
 
     W, H = 1080, 1920
-    img = Image.new("RGB", (W, H), "#0b1120")
-    draw = ImageDraw.Draw(img)
-
-    # 세로 그라데이션 배경
-    for y in range(H):
-        t = y / H
-        r = int(11 + t * 18)
-        g = int(17 + t * 24)
-        b = int(34 + t * 44)
-        draw.line([(0, y), (W, y)], fill=(r, g, b))
-
-    # 상/하단 장식 글로우 원형 배지
-    draw.ellipse([680, -140, 1220, 400], fill="#172554")
-    draw.ellipse([-180, 1460, 380, 2020], fill="#064e3b")
-
     font_path = find_font_path()
+
     def load_font(sz: int):
         if font_path:
             return ImageFont.truetype(font_path, sz)
         return ImageFont.load_default()
 
-    f_badge = load_font(34)
-    f_title = load_font(68)
-    f_card_h = load_font(42)
-    f_card_b = load_font(34)
+    f_badge = load_font(32)
+    f_title = load_font(64)
+    f_title_sm = load_font(48)
+    f_sub = load_font(36)
+    f_card_h = load_font(40)
+    f_card_b = load_font(32)
     f_cta = load_font(38)
 
-    # 1. 상단 카테고리 필
-    badge_text = f"{category} · 핵심 요약" if is_korean else f"{category} · Top Pick"
-    draw.rounded_rectangle([80, 170, 520, 244], radius=37, fill="#2563eb")
-    draw.text((300, 207), badge_text, font=f_badge, fill="#ffffff", anchor="mm")
+    wrapped_big = textwrap.wrap(title, width=14 if is_korean else 22)[:3]
+    wrapped_sm = textwrap.wrap(title, width=18 if is_korean else 28)[:2]
+    badge_text = f"HOT | {category} · 실시간 추천" if is_korean else f"HOT | {category} · Top Pick"
 
-    # 2. 대형 제목
-    wrapped = textwrap.wrap(title, width=14 if is_korean else 22)[:3]
-    y_cursor = 320
-    for line in wrapped:
-        draw.text((84, y_cursor), line, font=f_title, fill="#f8fafc")
-        y_cursor += 92
+    def draw_header(draw: ImageDraw.ImageDraw, compact: bool):
+        draw.rounded_rectangle([80, 150, 580, 222], radius=36, fill=(37, 99, 235, 240))
+        draw.text((330, 186), badge_text, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
+        lines = wrapped_sm if compact else wrapped_big
+        font = f_title_sm if compact else f_title
+        step = 66 if compact else 88
+        yc = 275 if compact else 290
+        for line in lines:
+            draw.text((84, yc), line, font=font, fill=(248, 250, 252, 255))
+            yc += step
 
-    # 3. 중앙 글래스 정보 카드
-    card_top, card_bot = 540, 980
-    draw.rounded_rectangle([80, card_top, 1000, card_bot], radius=36, fill="#162033", outline="#334155", width=3)
-    draw.rounded_rectangle([120, card_top + 42, 410, card_top + 100], radius=16, fill="#059669")
-    badge2 = "오늘의 체크포인트" if is_korean else "Key Highlights"
-    draw.text((265, card_top + 71), badge2, font=f_card_b, fill="#ffffff", anchor="mm")
+    def draw_bottom_cta(draw: ImageDraw.ImageDraw, highlight: bool):
+        fill = (16, 185, 129, 245) if highlight else (29, 78, 216, 235)
+        outline = (167, 243, 208, 255) if highlight else (96, 165, 250, 255)
+        cta = "고정댓글 링크에서 지금 바로 확인 →" if is_korean else "Check the pinned comment link now →"
+        draw.rounded_rectangle([85, 1620, 995, 1730], radius=30, fill=fill, outline=outline, width=4 if highlight else 2)
+        draw.text((540, 1675), cta, font=f_cta, fill=(255, 255, 255, 255), anchor="mm")
 
-    bullets = (
+    # Scene 1 (0~4.5초): 강력한 훅 + 혜택 임팩트 카드
+    s1 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d1 = ImageDraw.Draw(s1)
+    draw_header(d1, compact=False)
+    d1.rounded_rectangle([80, 600, 1000, 960], radius=36, fill=(15, 23, 42, 220), outline=(59, 130, 246, 230), width=3)
+    d1.rounded_rectangle([120, 640, 470, 698], radius=16, fill=(239, 68, 68, 245))
+    d1.text((295, 669), "15초 핵심 팩트체크" if is_korean else "15s Fact Check", font=f_card_b, fill=(255, 255, 255, 255), anchor="mm")
+    hook_main = "그냥 결제하면 손해 보는 이유" if is_korean else "Why comparing first saves more"
+    hook_sub = f"기준 혜택 ₩{payout:,} · 실시간 조건 비교" if is_korean else f"Estimated Value ₩{payout:,}"
+    d1.text((124, 745), hook_main, font=f_title_sm, fill=(255, 255, 255, 255))
+    d1.text((124, 835), hook_sub, font=f_sub, fill=(52, 211, 153, 255))
+    draw_bottom_cta(d1, highlight=False)
+    p1 = out_dir / f"{cid}_scene1.png"
+    s1.save(p1)
+
+    # Scene 2 (4.5~10.5초): 3단 비교 체크포인트 카드
+    s2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d2 = ImageDraw.Draw(s2)
+    draw_header(d2, compact=True)
+    rows = (
         [
-            "1. 핵심 혜택 & 조건 10초 요약",
-            "2. 실시간 비교 후 최적 선택",
-            f"3. 제휴 혜택 / 기준단가 ₩{payout:,}",
+            ("01", "핵심 혜택 & 할인 조건 10초 요약", (59, 130, 246, 245)),
+            ("02", "실시간 최저가·사은품 비교 완료", (16, 185, 129, 245)),
+            ("03", f"제휴 전용 혜택 · 기준 ₩{payout:,}", (245, 158, 11, 245)),
         ]
         if is_korean
         else [
-            "1. Key benefits in 15 seconds",
-            "2. Side-by-side value check",
-            "3. Official link in pinned comment",
+            ("01", "Key benefits summarized in 10s", (59, 130, 246, 245)),
+            ("02", "Real-time side-by-side comparison", (16, 185, 129, 245)),
+            ("03", "Verified official affiliate link", (245, 158, 11, 245)),
         ]
     )
-    by = card_top + 150
-    for b_line in bullets:
-        draw.text((125, by), b_line, font=f_card_h, fill="#e2e8f0")
-        by += 86
+    ry = 480
+    for num, label, accent in rows:
+        d2.rounded_rectangle([80, ry, 1000, ry + 145], radius=26, fill=(17, 25, 40, 228), outline=(51, 65, 85, 220), width=2)
+        d2.rounded_rectangle([110, ry + 36, 195, ry + 109], radius=18, fill=accent)
+        d2.text((152, ry + 72), num, font=f_card_b, fill=(255, 255, 255, 255), anchor="mm")
+        d2.text((225, ry + 48), label, font=f_card_h, fill=(241, 245, 249, 255))
+        ry += 172
+    draw_bottom_cta(d2, highlight=False)
+    p2 = out_dir / f"{cid}_scene2.png"
+    s2.save(p2)
 
-    # 4. 하단 고정댓글 CTA 박스 (YouTube/Reels UI 피해서 1620~1730 배치)
-    cta_text = "고정댓글 링크에서 지금 바로 확인하세요" if is_korean else "Check the pinned comment link now"
-    draw.rounded_rectangle([90, 1600, 990, 1710], radius=28, fill="#1d4ed8", outline="#60a5fa", width=2)
-    draw.text((540, 1655), cta_text, font=f_cta, fill="#ffffff", anchor="mm")
+    # Scene 3 (10.5초~끝): 고대비 CTA 스포트라이트
+    s3 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d3 = ImageDraw.Draw(s3)
+    draw_header(d3, compact=True)
+    d3.rounded_rectangle([80, 520, 1000, 960], radius=36, fill=(6, 78, 59, 220), outline=(52, 211, 153, 245), width=4)
+    d3.text((540, 620), "지금 바로 확인하세요" if is_korean else "Claim Your Offer Now", font=f_title, fill=(255, 255, 255, 255), anchor="mm")
+    d3.text((540, 730), "아래 고정댓글 공식 링크 클릭" if is_korean else "Tap the pinned comment link below", font=f_sub, fill=(167, 243, 208, 255), anchor="mm")
+    d3.text((540, 845), "▼  ▼  ▼", font=f_title_sm, fill=(255, 255, 255, 255), anchor="mm")
+    draw_bottom_cta(d3, highlight=True)
+    p3 = out_dir / f"{cid}_scene3.png"
+    s3.save(p3)
 
-    img.save(out_png)
-    return True
+    return [p1, p2, p3]
 
 
 def generate_tts_mp3(text: str, out_mp3: pathlib.Path, is_korean: bool) -> bool:
@@ -244,34 +428,67 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
         encoding="utf-8",
     )
 
-    bg_png = OUTPUT_DIR / f"{cid}_bg.png"
-    has_bg = generate_visual_poster(bg_png, title, category, payout, is_korean)
-
     mp3_path = OUTPUT_DIR / f"{cid}_voice.mp3"
     has_tts = generate_tts_mp3(script, mp3_path, is_korean)
+
+    wan_broll = OUTPUT_DIR / f"{cid}_wan22_broll.mp4"
+    has_wan = generate_comfyui_wan_broll(title, category, wan_broll)
+
+    backdrop_png = OUTPUT_DIR / f"{cid}_backdrop.png"
+    has_backdrop = False if has_wan else generate_motion_backdrop(backdrop_png)
+
+    scenes = generate_scene_overlays(OUTPUT_DIR, cid, title, category, payout, is_korean)
 
     mp4_path = OUTPUT_DIR / f"{cid}_shorts.mp4"
     srt_escaped = escape_subtitles_filter(srt_path)
     vcodec = "h264_nvenc" if has_nvenc_gpu() else "libx264"
     print(f"[FFmpeg 인코더] {vcodec} ({'RTX GPU 가속' if vcodec == 'h264_nvenc' else 'CPU'})")
 
-    video_inputs = ["-loop", "1", "-t", "16", "-i", str(bg_png)] if has_bg else ["-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=15"]
-    audio_inputs = ["-i", str(mp3_path)] if has_tts else ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
-    duration_flags = ["-shortest"] if has_tts else ["-t", "15"]
+    inputs = []
+    if has_wan:
+        inputs.extend(["-stream_loop", "-1", "-i", str(wan_broll)])
+        bg_chain = "[0:v]fps=30,scale=1080:1920[bg];"
+    elif has_backdrop:
+        inputs.extend(["-i", str(backdrop_png)])
+        bg_chain = (
+            "[0:v]zoompan=z='min(zoom+0.0005,1.22)':"
+            "x='iw/2-(iw/zoom/2)+sin(on/45)*35':y='ih/2-(ih/zoom/2)+cos(on/55)*25':"
+            "d=540:s=1080x1920:fps=30[bg];"
+        )
+    else:
+        inputs.extend(["-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:r=30:d=18"])
+        bg_chain = "[0:v]copy[bg];"
 
-    # 진행바 애니메이션 + 중앙 하단 고대비 자막
-    vf_filter = (
-        f"drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=14:color=#10b981@0.95:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=18,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=68'"
+    for sc in scenes:
+        inputs.extend(["-loop", "1", "-t", "18", "-i", str(sc)])
+
+    if has_tts:
+        inputs.extend(["-i", str(mp3_path)])
+    else:
+        inputs.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"])
+
+    # 3단계 씬 전환 오버레이 + 상단 진행바 + 하단 펄스바 + 고대비 자막
+    filter_complex = (
+        f"{bg_chain}"
+        f"[bg][1:v]overlay=0:0:enable='lt(t,4.5)'[v1];"
+        f"[v1][2:v]overlay=0:0:enable='between(t,4.5,10.5)'[v2];"
+        f"[v2][3:v]overlay=0:0:enable='gte(t,10.5)'[v3];"
+        f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=14:color=#10b981@0.95:t=fill,"
+        f"drawbox=x=90:y=1585:w='900*(0.35+0.65*abs(sin(t*2.4)))':h=6:color=#38bdf8@0.85:t=fill,"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=18,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=72'[vout]"
     )
 
+    duration_flags = ["-shortest"] if has_tts else ["-t", "15"]
     cmd = [
         "ffmpeg",
         "-y",
-        *video_inputs,
-        *audio_inputs,
-        "-vf",
-        vf_filter,
+        *inputs,
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[vout]",
+        "-map",
+        "4:a",
         "-c:v",
         vcodec,
         "-pix_fmt",
