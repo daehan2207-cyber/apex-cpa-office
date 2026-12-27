@@ -433,8 +433,40 @@ def generate_scene_overlays(
 
 
 def generate_tts_mp3(text: str, out_mp3: pathlib.Path, is_korean: bool) -> bool:
-    voice = "ko-KR-SunHiNeural" if is_korean else "en-US-AriaNeural"
     clean_text = text.replace("\n", " ").strip()
+
+    # 1순위: ElevenLabs API 키가 있으면 사람 수준의 트렌디한 쇼츠 보이스 사용
+    el_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if el_key:
+        voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
+        try:
+            req = urllib.request.Request(
+                f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+                data=json.dumps({
+                    "text": clean_text,
+                    "model_id": "eleven_flash_v2_5",
+                    "voice_settings": {"stability": 0.45, "similarity_boost": 0.78, "speed": 1.12},
+                }).encode("utf-8"),
+                headers={
+                    "xi-api-key": el_key,
+                    "Content-Type": "application/json",
+                    "Accept": "audio/mpeg",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                out_mp3.write_bytes(resp.read())
+                if out_mp3.exists() and out_mp3.stat().st_size > 0:
+                    print("[TTS] ElevenLabs 트렌디 보이스 생성 완료")
+                    return True
+        except Exception as exc:
+            print(f"[안내] ElevenLabs 오류({exc}) -> 무료 뉴럴 보이스로 폴백")
+
+    # 2순위 (무료 0원): 최신 MultilingualNeural 보이스 + 쇼츠 텐션 속도(+16%)
+    default_voice = "ko-KR-HyunsuMultilingualNeural" if is_korean else "en-US-AndrewMultilingualNeural"
+    voice = os.environ.get("TTS_VOICE", default_voice)
+    rate = os.environ.get("TTS_RATE", "+16%")
+    pitch = os.environ.get("TTS_PITCH", "+2Hz")
     try:
         subprocess.run(
             [
@@ -443,6 +475,10 @@ def generate_tts_mp3(text: str, out_mp3: pathlib.Path, is_korean: bool) -> bool:
                 "edge_tts",
                 "--voice",
                 voice,
+                "--rate",
+                rate,
+                "--pitch",
+                pitch,
                 "--text",
                 clean_text,
                 "--write-media",
