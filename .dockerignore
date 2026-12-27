@@ -1,3 +1,6 @@
-target/
 .git/
+target/
+data/
+pc-worker/
+.env*
 *.log

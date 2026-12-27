@@ -1,28 +1,22 @@
-# APEX CPA PC 로컬 숏폼 MP4 자동 제작 가이드 (추가 비용 0원)
+# PC 숏폼 워커
 
-이 스크립트는 사용자님 PC의 CPU/GPU와 무료 음성합성(`edge-tts`) + `FFmpeg`를 이용해 **유튜브 쇼츠 / 인스타 릴스 / 틱톡용 세로형(1080x1920) MP4 영상**을 자동으로 만들어 줍니다.
+웹에서 내려받은 번들이나 인증된 HTTPS 웹훅의 작업을 받아 MP4를 렌더링합니다. 영상은 `output/`에 저장됩니다.
 
-## 1. PC에 1회 설치할 것
-1. **Python 3** 및 **FFmpeg** 설치 (`winget install Gyan.FFmpeg` 또는 ffmpeg.org)
-2. 무료 한국어 TTS 설치:
-   ```bash
-   pip install edge-tts
-   ```
+## 설치 및 로컬 파일 변환
 
-## 2. 초간단 사용법 (파일 다운 후 1초 만에 영상 생성)
-1. 웹 앱(`🛡️ 검수·미디어·발행 데스크`)에서 **`🎬 PC 숏폼 번들`** 버튼을 눌러 `CP-101_bundle.json` 파일을 다운로드합니다.
-2. PC 터미널에서 실행합니다:
-   ```bash
-   python pc_shortform_worker.py --file CP-101_bundle.json
-   ```
-3. `output/` 폴더 안에 아래 파일들이 즉시 생성됩니다:
-   - `CP-101_shorts.mp4` (자막 + 한국어 음성 포함된 15초 세로형 쇼츠 영상)
-   - `CP-101_upload_info.txt` (유튜브/릴스 업로드용 제목, 본문, 고정댓글 제휴 링크)
-   - `CP-101_card.svg` (썸네일 카드뉴스)
+Python 3.9 이상, FFmpeg와 FFprobe가 필요합니다. Windows에서는 `winget install Gyan.FFmpeg`로 설치할 수 있습니다. 한국어 음성은 `python -m pip install edge-tts`로 설치합니다.
 
-## 3. 완전 자동 연동 (Cloud Run → 내 PC 자동 전송)
-1. PC에서 워커 서버 실행:
-   ```bash
-   python pc_shortform_worker.py --port 8787
-   ```
-2. Cloudflare Tunnel (`cloudflared tunnel --url http://localhost:8787`)로 발급된 주소를 웹 앱 **`📡 실발행 채널 설정` → `3. 범용 Webhook 연동`**에 입력하면, 검수 통과 즉시 PC의 `output/` 폴더에 영상이 자동 생성됩니다!
+```bash
+python pc_shortform_worker.py --file CP-101_bundle.json
+```
+
+워커는 1080×1920 세로형 15초 MP4, 업로드용 텍스트와 썸네일 SVG를 저장합니다. TTS 연결에 실패하면 자막이 있는 무음 영상으로 생성합니다.
+
+## Cloud Run 자동 연동
+
+1. 32자 이상의 공백 없는 무작위 토큰을 만들고 Cloud Run과 워커에 같은 값으로 `APEX_WEBHOOK_TOKEN`을 설정합니다. 토큰을 저장소에 올리지 마세요.
+2. 토큰을 설정한 터미널에서 `python pc_shortform_worker.py --port 8787`을 실행합니다. 워커는 해당 PC의 루프백 주소에서만 대기합니다.
+3. 재시작 후에도 주소가 유지되는 HTTPS 터널을 `http://127.0.0.1:8787`에 연결합니다. 대시보드의 Webhook URL에 터널의 `/webhook/cpa` 주소를 저장합니다.
+4. 대시보드에서 연결을 테스트합니다. 연결 테스트 요청에는 응답만 반환합니다. 실제 캠페인 요청은 렌더링이 끝난 뒤 성공 응답을 반환하며, 같은 캠페인의 완성 영상이 있으면 기존 파일을 반환합니다.
+
+렌더링 완료까지 PC와 터널을 켜두세요. 생성 파일과 업로드용 문구는 사용자가 검토한 뒤 각 플랫폼에 올릴 수 있습니다.

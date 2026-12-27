@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::{Local, Utc};
 
 use crate::models::{
     Campaign, CampaignStatus, HireStaffPayload, InjectOfferPayload, MediaAssets, OfficeLog,
@@ -196,10 +196,15 @@ pub fn create_default_staff() -> Vec<StaffMember> {
 }
 
 impl OfficeState {
-    pub fn new(telegram_bot_token_set: bool, telegram_chat_id: String, webhook_url: String) -> Self {
+    pub fn new(
+        telegram_bot_token_set: bool,
+        telegram_chat_id: String,
+        webhook_url: String,
+    ) -> Self {
         let mut state = Self {
             running: true,
             manual_qa: false,
+            publish_config_revision: 0,
             speed_ms: 1100,
             next_offer_idx: 0,
             campaign_seq: 101,
@@ -208,15 +213,15 @@ impl OfficeState {
             logs: Vec::new(),
             stats: OfficeStats::default(),
             publish_config: PublishChannelsConfig {
-                telegram_enabled: telegram_bot_token_set && !telegram_chat_id.is_empty(),
+                telegram_enabled: false,
                 telegram_chat_id,
                 telegram_bot_token_set,
                 wp_enabled: false,
                 wp_site_url: String::new(),
                 wp_username: String::new(),
                 wp_app_password_set: false,
-                wp_post_status: "publish".to_string(),
-                webhook_enabled: !webhook_url.is_empty(),
+                wp_post_status: "draft".to_string(),
+                webhook_enabled: false,
                 webhook_url,
             },
             auto_schedule: crate::models::AutoScheduleConfig {
@@ -226,6 +231,7 @@ impl OfficeState {
                 interval_minutes: 240,
                 published_today: 0,
                 last_run_at: None,
+                fetching: false,
                 last_feed_status: "대기 중 (시트 URL 미설정)".to_string(),
             },
         };
@@ -234,7 +240,6 @@ impl OfficeState {
             "APEX CPA AI 마케팅 사무실(Rust Engine + 최미디어 + 실발행 모듈) 가동 시작!",
             "success",
         );
-        state.inject_sample_offer(None);
         state
     }
 
@@ -254,8 +259,11 @@ impl OfficeState {
     }
 
     pub fn inject_sample_offer(&mut self, custom: Option<InjectOfferPayload>) -> Campaign {
+        let is_demo = custom.is_none();
         let sample = &SAMPLE_OFFERS[self.next_offer_idx % SAMPLE_OFFERS.len()];
-        self.next_offer_idx += 1;
+        if is_demo {
+            self.next_offer_idx += 1;
+        }
 
         let id = format!("CP-{}", self.campaign_seq);
         self.campaign_seq += 1;
@@ -270,9 +278,22 @@ impl OfficeState {
             .and_then(|c| c.category.clone())
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| sample.category.to_string());
-        let payout = custom.as_ref().and_then(|c| c.payout).unwrap_or(sample.payout);
-        let epc = custom.as_ref().and_then(|c| c.epc).unwrap_or(sample.epc);
-        let channels: Vec<String> = sample.channels.iter().map(|s| (*s).to_string()).collect();
+        let payout = custom
+            .as_ref()
+            .and_then(|c| c.payout)
+            .unwrap_or(sample.payout);
+        let epc = custom.as_ref().and_then(|c| c.epc).unwrap_or_else(|| {
+            if is_demo {
+                sample.epc
+            } else {
+                (payout / 30).max(200)
+            }
+        });
+        let channels = if is_demo {
+            sample.channels.iter().map(|s| (*s).to_string()).collect()
+        } else {
+            Vec::new()
+        };
 
         let sub_id = format!("apex_{}", id.to_lowercase());
         let tracking_url = custom
@@ -280,9 +301,15 @@ impl OfficeState {
             .and_then(|c| c.affiliate_url.clone())
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| format!("https://go.apex-cpa.kr/r/{}?subid={}", id.to_lowercase(), sub_id));
+            .unwrap_or_else(|| {
+                format!(
+                    "https://go.apex-cpa.kr/r/{}?subid={}",
+                    id.to_lowercase(),
+                    sub_id
+                )
+            });
 
-        let copy_draft = if sample.has_risk_word {
+        let copy_draft = if is_demo && sample.has_risk_word {
             format!(
                 "[{}] 무조건 효과 보는 {}! 지금 신청하면 100% 혜택 지급. (자세히 보기)",
                 category, title
@@ -298,11 +325,11 @@ impl OfficeState {
             card_headline: title.clone(),
             card_subtext: format!("{} · 예상 단가 ₩{}", category, payout),
             shortform_script: format!(
-                "[0~3초 후킹] 아직도 {} 모르면 손해!\n[3~10초 핵심] 핵심 조건 3가지만 7초 만에 정리.\n[10~15초 CTA] 프로필/고정댓글 링크에서 지금 확인하세요.",
+                "{} 안내입니다.\n신청 조건은 고정댓글 링크에서 확인하세요.\n제휴 활동으로 수수료를 제공받을 수 있습니다.",
                 title
             ),
             srt_subtitles: format!(
-                "1\n00:00:00,000 --> 00:00:03,000\n아직도 {} 모르면 손해!\n\n2\n00:00:03,000 --> 00:00:10,000\n핵심 혜택과 조건 1분 요약\n\n3\n00:00:10,000 --> 00:00:15,000\n고정댓글 링크에서 바로 확인하세요\n",
+                "1\n00:00:00,000 --> 00:00:04,000\n{} 안내\n\n2\n00:00:04,000 --> 00:00:09,000\n신청 조건은 고정댓글 링크에서 확인하세요\n\n3\n00:00:09,000 --> 00:00:15,000\n제휴 활동으로 수수료를 제공받을 수 있습니다\n",
                 title
             ),
             rendered: false,
@@ -324,12 +351,15 @@ impl OfficeState {
             qa_checks: QaChecklist {
                 forbidden_words_ok: true,
                 disclosure_tag_ok: true,
-                link_health_ok: true,
+                link_health_ok: false,
                 media_ready_ok: false,
                 note: "제작 대기".to_string(),
             },
             publish_results: Vec::new(),
-            created_at: now_hms(),
+            is_demo,
+            publish_config_revision: None,
+            next_link_check_at: None,
+            created_at: Utc::now().to_rfc3339(),
             published_at: None,
         };
         campaign.qa_checks = evaluate_qa(&campaign);
@@ -340,22 +370,20 @@ impl OfficeState {
         }
         self.push_log(
             "서탐색(오퍼헌터)",
-            format!("신규 고효율 오퍼 [{}] 발굴 (단가 ₩{}, EPC ₩{})", title, payout, epc),
+            format!(
+                "신규 고효율 오퍼 [{}] 발굴 (단가 ₩{}, EPC ₩{})",
+                title, payout, epc
+            ),
             "info",
         );
 
         self.campaigns.insert(0, campaign.clone());
-        if self.campaigns.len() > 60 {
-            self.campaigns.truncate(60);
-        }
         campaign
     }
 
-    /// 틱 실행: 만약 검수 통과 후 실제 외부 발행이 필요하면 해당 캠페인 ID를 반환
-    pub fn tick(&mut self) -> Option<String> {
-        let mut newly_published_id: Option<String> = None;
+    pub fn tick(&mut self) {
         if !self.running {
-            return None;
+            return;
         }
 
         let target_idx = self
@@ -391,7 +419,10 @@ impl OfficeState {
                     }
                     self.push_log(
                         "최미디어(미디어제작)",
-                        format!("🎨 {} 무료 SVG 카드뉴스 썸네일 & 15초 숏폼 자막(SRT) 생성 완료", camp_id),
+                        format!(
+                            "🎨 {} 무료 SVG 카드뉴스 썸네일 & 15초 숏폼 자막(SRT) 생성 완료",
+                            camp_id
+                        ),
                         "info",
                     );
                 }
@@ -413,147 +444,110 @@ impl OfficeState {
                     if let Some(qa) = self.staff.iter_mut().find(|s| s.id == "qa") {
                         qa.status = format!("검수 중: {}", camp_id);
                     }
-                    if self.manual_qa {
-                        self.campaigns[idx].qa_checks = evaluate_qa(&self.campaigns[idx]);
+                    let checks = evaluate_qa(&self.campaigns[idx]);
+                    self.campaigns[idx].qa_checks = checks;
+                    let checks = &self.campaigns[idx].qa_checks;
+                    if !checks.forbidden_words_ok || !checks.disclosure_tag_ok {
+                        self.campaigns[idx].status = CampaignStatus::Rejected;
+                        self.stats.rejected += 1;
+                        self.push_log(
+                            "윤검수(QA·발행)",
+                            format!("{camp_id} 원고 검수 반려"),
+                            "warn",
+                        );
+                    } else if self.manual_qa {
                         self.campaigns[idx].status = CampaignStatus::PendingQa;
                         self.push_log(
                             "윤검수(QA·발행)",
-                            format!("{} 자동 검수 완료 → 사용자 수동 승인 대기 중", camp_id),
+                            format!("{camp_id} 수동 승인 대기"),
                             "warn",
                         );
-                    } else if self.run_qa_and_publish(idx) {
-                        newly_published_id = Some(camp_id);
+                    } else {
+                        self.queue_after_copy_check(idx);
                     }
-                }
-                4 => {
-                    self.finalize_publish(idx);
-                    newly_published_id = Some(camp_id);
                 }
                 _ => {}
             }
         }
-
-        let published_epcs: Vec<u64> = self
-            .campaigns
-            .iter()
-            .filter(|c| c.status == CampaignStatus::Published)
-            .map(|c| c.epc)
-            .collect();
-
-        if !published_epcs.is_empty() {
-            let pick_epc = published_epcs[self.stats.clicks as usize % published_epcs.len()];
-            let new_clicks = 4;
-            let earned = new_clicks * pick_epc;
-            self.stats.clicks += new_clicks;
-            self.stats.revenue += earned;
-            if let Some(analyst) = self.staff.iter_mut().find(|s| s.id == "analyst") {
-                analyst.tasks_done += 1;
-                analyst.status = format!("성과 추적: +₩{}", earned);
-            }
-        }
-
-        newly_published_id
     }
 
-    fn run_qa_and_publish(&mut self, idx: usize) -> bool {
-        let checks = evaluate_qa(&self.campaigns[idx]);
-        self.campaigns[idx].qa_checks = checks.clone();
-
-        if let Some(qa) = self.staff.iter_mut().find(|s| s.id == "qa") {
-            qa.tasks_done += 1;
-        }
-
-        if checks.forbidden_words_ok
-            && checks.disclosure_tag_ok
-            && checks.link_health_ok
-            && checks.media_ready_ok
-        {
-            self.finalize_publish(idx);
-            true
+    fn queue_after_copy_check(&mut self, idx: usize) {
+        let campaign = &mut self.campaigns[idx];
+        if campaign.is_demo {
+            campaign.stage = 5;
+            campaign.status = CampaignStatus::DemoComplete;
+            campaign.qa_checks.note = "샘플 제작 완료".into();
+            self.stats.clicks += 4;
+            self.stats.revenue = self
+                .stats
+                .revenue
+                .saturating_add(campaign.epc.saturating_mul(4));
         } else {
-            self.campaigns[idx].status = CampaignStatus::Rejected;
-            self.stats.rejected += 1;
-            let camp_id = self.campaigns[idx].id.clone();
-            if let Some(qa) = self.staff.iter_mut().find(|s| s.id == "qa") {
-                qa.status = format!("반려 처리: {}", camp_id);
-            }
-            self.push_log(
-                "윤검수(QA·발행)",
-                format!("❌ {} 반려: {} → 강카피에게 재작성 요청", camp_id, checks.note),
-                "error",
-            );
-            false
+            campaign.status = CampaignStatus::ReadyToPublish;
+            campaign.qa_checks.note = "외부 발행 전 링크 확인 대기".into();
         }
-    }
-
-    fn finalize_publish(&mut self, idx: usize) {
-        self.campaigns[idx].stage = 5;
-        self.campaigns[idx].status = CampaignStatus::Published;
-        self.campaigns[idx].published_at = Some(now_hms());
-        self.stats.published += 1;
-
-        let camp_id = self.campaigns[idx].id.clone();
-        let title = self.campaigns[idx].title.clone();
-        let channels = self.campaigns[idx].channels.join(" / ");
-
-        if let Some(qa) = self.staff.iter_mut().find(|s| s.id == "qa") {
-            qa.status = format!("발행 완료: {}", camp_id);
-        }
-        if let Some(ceo) = self.staff.iter_mut().find(|s| s.id == "ceo") {
-            ceo.tasks_done += 1;
-        }
-        self.push_log(
-            "윤검수(QA·발행)",
-            format!("🚀 {} [{}] 검수 통과 및 {} 발행 완료!", camp_id, title, channels),
-            "success",
-        );
     }
 
     pub fn approve_campaign(&mut self, id: &str) -> bool {
-        if let Some(idx) = self.campaigns.iter().position(|c| c.id == id) {
-            self.campaigns[idx].qa_checks.forbidden_words_ok = true;
-            self.campaigns[idx].qa_checks.disclosure_tag_ok = true;
-            self.campaigns[idx].qa_checks.media_ready_ok = true;
-            self.campaigns[idx].media.rendered = true;
-            self.campaigns[idx].qa_checks.note = "수동 승인 완료".to_string();
-            self.finalize_publish(idx);
-            return true;
+        let Some(idx) = self
+            .campaigns
+            .iter()
+            .position(|c| c.id == id && c.status == CampaignStatus::PendingQa)
+        else {
+            return false;
+        };
+        let checks = evaluate_qa(&self.campaigns[idx]);
+        if !checks.forbidden_words_ok || !checks.disclosure_tag_ok || !checks.media_ready_ok {
+            return false;
         }
-        false
+        self.campaigns[idx].qa_checks = checks;
+        self.queue_after_copy_check(idx);
+        true
     }
 
-    pub fn fix_and_publish_campaign(&mut self, id: &str) -> bool {
-        if let Some(idx) = self.campaigns.iter().position(|c| c.id == id) {
-            let cat = self.campaigns[idx].category.clone();
-            let title = self.campaigns[idx].title.clone();
-            self.campaigns[idx].copy_draft = format!(
-                "[{} 가이드] {} — 핵심 조건과 혜택을 객관적으로 정리했습니다. ※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다.",
-                cat, title
-            );
-            self.campaigns[idx].media.rendered = true;
-            self.campaigns[idx].qa_checks = evaluate_qa(&self.campaigns[idx]);
-            if self.campaigns[idx].status != CampaignStatus::Published {
-                self.finalize_publish(idx);
-            }
-            self.push_log(
-                "윤검수(QA·발행)",
-                format!("✨ {} 금지어/공정위 문구 자동 교정 후 재발행 완료", id),
-                "success",
-            );
-            return true;
+    pub fn fix_and_queue_campaign(&mut self, id: &str) -> bool {
+        let Some(idx) = self.campaigns.iter().position(|c| {
+            c.id == id
+                && matches!(
+                    c.status,
+                    CampaignStatus::PendingQa | CampaignStatus::Rejected
+                )
+        }) else {
+            return false;
+        };
+        let campaign = &mut self.campaigns[idx];
+        campaign.copy_draft = format!(
+            "[{} 가이드] {} — 신청 전 조건을 확인하세요. ※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다.",
+            campaign.category, campaign.title
+        );
+        campaign.qa_checks = evaluate_qa(campaign);
+        if !campaign.qa_checks.forbidden_words_ok
+            || !campaign.qa_checks.disclosure_tag_ok
+            || !campaign.qa_checks.media_ready_ok
+        {
+            return false;
         }
-        false
+        self.queue_after_copy_check(idx);
+        true
     }
 
     pub fn reject_campaign(&mut self, id: &str) -> bool {
-        if let Some(idx) = self.campaigns.iter().position(|c| c.id == id) {
-            self.campaigns[idx].status = CampaignStatus::Rejected;
-            self.campaigns[idx].qa_checks.note = "운영자 수동 반려".to_string();
-            self.stats.rejected += 1;
-            self.push_log("윤검수(QA·발행)", format!("❌ {} 수동 반려 처리됨", id), "error");
-            return true;
-        }
-        false
+        let Some(campaign) = self.campaigns.iter_mut().find(|c| {
+            c.id == id
+                && matches!(
+                    c.status,
+                    CampaignStatus::InProgress
+                        | CampaignStatus::PendingQa
+                        | CampaignStatus::ReadyToPublish
+                )
+                && c.publish_results.is_empty()
+        }) else {
+            return false;
+        };
+        campaign.status = CampaignStatus::Rejected;
+        campaign.qa_checks.note = "운영자 수동 반려".into();
+        self.stats.rejected += 1;
+        true
     }
 
     pub fn hire_staff(&mut self, payload: HireStaffPayload) -> StaffMember {
@@ -572,7 +566,10 @@ impl OfficeState {
         };
         self.push_log(
             "한대표(CEO)",
-            format!("신규 AI 직원 [{} - {}] 채용 및 부서 배치 완료!", new_member.name, new_member.role),
+            format!(
+                "신규 AI 직원 [{} - {}] 채용 및 부서 배치 완료!",
+                new_member.name, new_member.role
+            ),
             "success",
         );
         self.staff.push(new_member.clone());
@@ -600,7 +597,7 @@ pub fn evaluate_qa(campaign: &Campaign) -> QaChecklist {
         .iter()
         .any(|w| campaign.copy_draft.contains(w));
     let has_disclosure = campaign.copy_draft.contains("수수료를 제공");
-    let link_ok = campaign.tracking_url.starts_with("https://") && !campaign.sub_id.is_empty();
+    let link_ok = campaign.qa_checks.link_health_ok;
     let media_ok = campaign.media.rendered;
 
     let note = if has_forbidden {
@@ -608,7 +605,7 @@ pub fn evaluate_qa(campaign: &Campaign) -> QaChecklist {
     } else if !has_disclosure {
         "공정위 대가성 문구 누락".to_string()
     } else if !link_ok {
-        "트래킹 링크 유효성 오류".to_string()
+        "트래킹 링크 확인 대기".to_string()
     } else if !media_ok {
         "미디어(카드뉴스/숏폼) 미생성".to_string()
     } else {
@@ -624,7 +621,7 @@ pub fn evaluate_qa(campaign: &Campaign) -> QaChecklist {
     }
 }
 
-fn escape_xml(input: &str) -> String {
+pub(crate) fn escape_xml(input: &str) -> String {
     input
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -670,8 +667,12 @@ mod tests {
     fn default_staff_includes_ceo_media_and_qa_publisher() {
         let staff = create_default_staff();
         assert!(staff.iter().any(|s| s.is_ceo));
-        assert!(staff.iter().any(|s| s.id == "media" && s.name == "최미디어"));
-        assert!(staff.iter().any(|s| s.id == "qa" && s.role.contains("검수")));
+        assert!(staff
+            .iter()
+            .any(|s| s.id == "media" && s.name == "최미디어"));
+        assert!(staff
+            .iter()
+            .any(|s| s.id == "qa" && s.role.contains("검수")));
         assert_eq!(staff.len(), 7);
     }
 
@@ -682,9 +683,12 @@ mod tests {
         let camp = state.inject_sample_offer(None);
         assert!(!camp.qa_checks.forbidden_words_ok);
 
-        assert!(state.fix_and_publish_campaign(&camp.id));
+        for _ in 0..4 {
+            state.tick();
+        }
+        assert!(state.fix_and_queue_campaign(&camp.id));
         let updated = state.campaigns.iter().find(|c| c.id == camp.id).unwrap();
-        assert_eq!(updated.status, CampaignStatus::Published);
+        assert_eq!(updated.status, CampaignStatus::DemoComplete);
         assert!(updated.qa_checks.forbidden_words_ok);
         assert!(updated.qa_checks.disclosure_tag_ok);
         assert!(updated.qa_checks.media_ready_ok);

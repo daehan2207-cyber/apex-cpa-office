@@ -3,3 +3,6 @@ server
 *.log
 .env*
 output/
+/data/
+__pycache__/
+*.py[cod]

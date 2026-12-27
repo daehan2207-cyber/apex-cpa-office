@@ -1,10 +1,6 @@
 .git/
 target/
-src/
-web/
+data/
 pc-worker/
-Cargo.toml
-Cargo.lock
 .env*
-.dockerignore
 *.log

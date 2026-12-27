@@ -76,7 +76,7 @@
     .auth-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .auth-box { max-width: 420px; width: 100%; text-align: center; display: flex; flex-direction: column; gap: 14px; }
     .error-banner { background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 12px; text-align: left; }
-    .card-preview svg { width: 100%; height: auto; border-radius: 8px; display: block; }
+    .card-preview img { width: 100%; height: auto; border-radius: 8px; display: block; }
   </style>
 </head>
 <body>
@@ -125,6 +125,8 @@
       </div>
     </header>
 
+    <div id="app-error" class="error-banner hidden" role="alert"></div>
+
     <section class="grid-4">
       <div class="card">
         <div class="muted">가동 중 AI 직원</div>
@@ -137,7 +139,7 @@
         <div id="kpi-media" class="muted">카드뉴스/숏폼 0건 생성</div>
       </div>
       <div class="card">
-        <div class="muted">검수 통과 · 실발행</div>
+        <div class="muted">외부 전송 캠페인</div>
         <div id="kpi-published" class="kpi-val" style="color: var(--success);">0건</div>
         <div id="kpi-qa-rate" class="muted">검수 통과율 100%</div>
       </div>
@@ -197,7 +199,7 @@
           <div class="row" style="gap:6px;">
             <button class="qa-filter active" data-filter="all">전체</button>
             <button class="qa-filter" data-filter="pending_qa">승인 대기</button>
-            <button class="qa-filter" data-filter="published">발행 완료</button>
+            <button class="qa-filter" data-filter="delivery">외부 전송 결과</button>
             <button class="qa-filter" data-filter="rejected">반려됨</button>
           </div>
         </div>
@@ -276,17 +278,17 @@
               <strong>무인 자동 수집·발행 스케줄러 켜기</strong>
             </label>
             <div>
-              <div class="muted" style="margin-bottom:4px;">Google Sheets CSV URL (비워두면 내장 샘플 풀로 동작)</div>
+              <div class="muted" style="margin-bottom:4px;">Google Sheets에 게시한 CSV 주소</div>
               <input id="auto-feed-url" placeholder="https://docs.google.com/spreadsheets/d/.../pub?output=csv" />
               <div class="muted" style="margin-top:4px;">시트 열 순서: <code>상품명, 카테고리, 단가, 제휴링크URL</code> (구글 시트 → 파일 → 공유 → 웹에 게시 → CSV)</div>
             </div>
             <div class="grid-2">
               <div>
-                <div class="muted" style="margin-bottom:4px;">하루 최대 발행 건수</div>
+                <div class="muted" style="margin-bottom:4px;">하루 최대 외부 전송 캠페인 수 (한국 시간)</div>
                 <input id="auto-daily-limit" type="number" min="1" max="50" value="3" />
               </div>
               <div>
-                <div class="muted" style="margin-bottom:4px;">발행 간격 (분) — 예: 240분 = 4시간</div>
+                <div class="muted" style="margin-bottom:4px;">시트 수집 간격 (분)</div>
                 <input id="auto-interval" type="number" min="1" max="1440" value="240" />
               </div>
             </div>
@@ -347,8 +349,8 @@
       <div class="muted">쿠팡파트너스·리더스CPA 등에서 발급받은 본인 제휴 링크를 입력하면 실제 링크로 검수 및 발행됩니다.</div>
       <input name="title" placeholder="상품/광고명 (예: 로보락 로봇청소기 특가)" />
       <input name="category" placeholder="카테고리 (예: 커머스 / 금융 / 앱설치)" />
-      <input name="payout" type="number" placeholder="예상 단가(원) (예: 15000)" />
-      <input name="affiliate_url" placeholder="내 실제 제휴 링크 URL (비우면 샘플 링크)" />
+      <input name="payout" type="number" min="1" step="1" placeholder="예상 단가(원) (예: 15000)" />
+      <input name="affiliate_url" placeholder="HTTPS 제휴 링크 URL" />
       <div class="row" style="justify-content:flex-end;">
         <button type="button" id="btn-sample-offer">샘플 오퍼 투입</button>
         <button type="submit" class="primary">내 오퍼 투입</button>
@@ -375,8 +377,25 @@
     let appState = null;
     let selectedStaffId = 'media';
     let selectedCampaignId = null;
-    let lastRenderedCardId = null;
+    let cardPreview = null;
+    const promptDrafts = new Map();
     let qaFilter = 'all';
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      })[char]);
+    }
+
+    function showAppError(message) {
+      const error = document.getElementById('app-error');
+      error.textContent = message;
+      error.classList.toggle('hidden', !message);
+    }
+
+    window.addEventListener('unhandledrejection', event => {
+      showAppError(event.reason?.message || '요청 처리 중 오류가 발생했습니다.');
+    });
 
     async function apiFetch(path, opts = {}) {
       if (!currentUser) throw new Error('Not signed in');
@@ -384,9 +403,13 @@
       const headers = { ...(opts.headers || {}), Authorization: `Bearer ${token}` };
       const res = await fetch(path, { ...opts, headers });
       if (res.status === 401 || res.status === 403) {
-        showAuthError('접근 권한이 없습니다. 대표자 본인 Google 계정(daehan2207@gmail.com)으로 로그인해 주세요.');
+        showAuthError('접근 권한이 없습니다. 설정된 관리자 Google 계정으로 로그인해 주세요.');
         showView('auth');
         throw new Error(`Auth ${res.status}`);
+      }
+      if (!res.ok) {
+        const detail = await res.text();
+        throw new Error(detail || `요청 처리 실패 (HTTP ${res.status})`);
       }
       return res;
     }
@@ -436,8 +459,12 @@
           document.getElementById('user-email-badge').textContent = user.email;
           showAuthError('');
           showView('app');
-          pollTimer = setInterval(fetchState, 900);
-        } catch (e) {}
+          pollTimer = setInterval(() => {
+            fetchState().catch(error => showAppError(error.message));
+          }, 1500);
+        } catch (error) {
+          showAuthError(error.message);
+        }
       });
     }
 
@@ -450,7 +477,7 @@
       document.getElementById('pub-wp-enabled').checked = pc.wp_enabled;
       document.getElementById('pub-wp-url').value = pc.wp_site_url || '';
       document.getElementById('pub-wp-user').value = pc.wp_username || '';
-      document.getElementById('pub-wp-status').value = pc.wp_post_status || 'publish';
+      document.getElementById('pub-wp-status').value = pc.wp_post_status || 'draft';
       document.getElementById('pub-wp-status-msg').textContent = pc.wp_app_password_set ? '✅ 앱 비밀번호 설정됨' : '⚠️ 앱 비밀번호 미설정';
       document.getElementById('pub-wh-enabled').checked = pc.webhook_enabled;
       document.getElementById('pub-wh-url').value = pc.webhook_url || '';
@@ -485,15 +512,16 @@
         btnToggle.textContent = '▶ 가동 재개';
       }
       document.getElementById('chk-manual').checked = appState.manual_qa;
+      const schedule = appState.auto_schedule;
+      document.getElementById('auto-status-msg').textContent =
+        `${schedule.last_feed_status} · 오늘 전송 성공 ${schedule.published_today}/${schedule.daily_limit}건`;
 
       document.getElementById('kpi-staff').textContent = `${appState.staff.length}명`;
       const activeCount = appState.campaigns.filter(c => c.status === 'in_progress').length;
       document.getElementById('kpi-active').textContent = `${activeCount}건`;
       document.getElementById('kpi-media').textContent = `카드뉴스/숏폼 ${appState.stats.media_generated}건 생성`;
       document.getElementById('kpi-published').textContent = `${appState.stats.published}건`;
-      const totalQa = appState.stats.published + appState.stats.rejected;
-      const rate = totalQa === 0 ? 100 : Math.round((appState.stats.published / totalQa) * 100);
-      document.getElementById('kpi-qa-rate').textContent = `통과율 ${rate}% · 외부전송 ${appState.stats.external_sent}건`;
+      document.getElementById('kpi-qa-rate').textContent = `채널 전송 성공 ${appState.stats.external_sent}건`;
       document.getElementById('kpi-revenue').textContent = `₩${appState.stats.revenue.toLocaleString()}`;
       document.getElementById('kpi-clicks').textContent = `예상 유입 ${appState.stats.clicks.toLocaleString()} 클릭`;
 
@@ -514,19 +542,19 @@
         <button class="subcard staff-card ${sel}" onclick="selectStaff('${s.id}')">
           <div class="row" style="width:100%;">
             <div style="display:flex; align-items:center; gap:8px;">
-              <span style="font-size:20px;">${s.avatar}</span>
+              <span style="font-size:20px;">${escapeHtml(s.avatar)}</span>
               <div>
-                <div style="font-weight:700; font-size:13px;">${s.name}</div>
-                <div class="muted">${s.role}</div>
+                <div style="font-weight:700; font-size:13px;">${escapeHtml(s.name)}</div>
+                <div class="muted">${escapeHtml(s.role)}</div>
               </div>
             </div>
             <span class="tag">처리 ${s.tasks_done}</span>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:4px;">
-            ${s.skills.map(sk => `<span class="tag">${sk}</span>`).join('')}
+            ${s.skills.map(sk => `<span class="tag">${escapeHtml(sk)}</span>`).join('')}
           </div>
           <div class="row" style="width:100%; border-top:1px solid var(--border); padding-top:6px;">
-            <span style="color:var(--link); font-size:12px;">${s.status}</span>
+            <span style="color:var(--link); font-size:12px;">${escapeHtml(s.status)}</span>
             <span class="muted">효율 ${s.efficiency}%</span>
           </div>
         </button>
@@ -544,25 +572,27 @@
       if (document.activeElement && document.activeElement.id === 'prompt-editor') return;
       document.getElementById('staff-inspector').innerHTML = `
         <div style="display:flex; align-items:center; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--border);">
-          <span style="font-size:24px;">${s.avatar}</span>
+          <span style="font-size:24px;">${escapeHtml(s.avatar)}</span>
           <div>
-            <div style="font-weight:700;">${s.name}</div>
-            <div class="muted">${s.role}</div>
+            <div style="font-weight:700;">${escapeHtml(s.name)}</div>
+            <div class="muted">${escapeHtml(s.role)}</div>
           </div>
         </div>
         <div style="margin-top:12px;">
           <div class="muted" style="margin-bottom:6px;">AI 직원 시스템 지침 (Rust 백엔드 저장)</div>
-          <textarea id="prompt-editor" rows="5">${s.system_prompt}</textarea>
-          <button class="primary" style="width:100%; margin-top:8px;" onclick="savePrompt('${s.id}')">지침 저장 및 즉시 적용</button>
+          <textarea id="prompt-editor" rows="5"></textarea>
+          <button class="primary" style="width:100%; margin-top:8px;" onclick="savePrompt('${s.id}')">지침 저장</button>
         </div>
       `;
+      const editor = document.getElementById('prompt-editor');
+      editor.value = promptDrafts.get(s.id) ?? s.system_prompt;
+      editor.addEventListener('input', () => promptDrafts.set(s.id, editor.value));
     }
 
     function renderPipeline() {
       const html = STAGES.map(st => {
         const items = appState.campaigns.filter(c => {
-          if (st.id === 5) return c.status === 'published';
-          return c.stage === st.id && c.status !== 'published';
+          return c.stage === st.id;
         }).slice(0, 5);
 
         return `
@@ -578,7 +608,7 @@
                     <span class="muted">${c.id}</span>
                     <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span>
                   </div>
-                  <div style="font-weight:600; font-size:12px;">${c.title}</div>
+                  <div style="font-weight:600; font-size:12px;">${escapeHtml(c.title)}</div>
                   <div class="muted">₩${c.payout.toLocaleString()} · EPC ₩${c.epc}</div>
                 </div>
               `).join('')}
@@ -589,48 +619,73 @@
       document.getElementById('pipeline-columns').innerHTML = html;
     }
 
+    const deliveryCampaignStatuses = ['published', 'partially_published', 'publish_failed', 'needs_review'];
+    const deliveryStatusLabels = {
+      pending: '전송 대기', sending: '전송 중', retry_scheduled: '재시도 예정',
+      sent: '전송 성공', failed: '실패', uncertain: '수신 확인 필요'
+    };
+
     function statusLabel(st) {
-      return { in_progress: '진행', pending_qa: '승인대기', published: '발행됨', rejected: '반려' }[st] || st;
+      return {
+        in_progress: '진행', pending_qa: '승인 대기', ready_to_publish: '전송 대기',
+        publishing: '채널 전송 중', published: '발행 완료', partially_published: '일부 성공',
+        publish_failed: '전송 실패', needs_review: '수신 확인 필요',
+        rejected: '반려', demo_complete: '샘플 완료'
+      }[st] || st;
     }
 
     async function loadCardSvgPreview(campId) {
-      try {
-        const res = await apiFetch(`/api/campaigns/${campId}/card.svg`);
-        const svg = await res.text();
-        const box = document.getElementById('card-svg-box');
-        if (box) box.innerHTML = svg;
-      } catch (e) {}
+      if (!cardPreview || cardPreview.id !== campId) {
+        const previous = cardPreview;
+        if (previous?.url) URL.revokeObjectURL(previous.url);
+        const preview = { id: campId, url: null };
+        cardPreview = preview;
+        try {
+          const response = await apiFetch(`/api/campaigns/${campId}/card.svg`);
+          const blob = await response.blob();
+          if (cardPreview !== preview) return;
+          preview.url = URL.createObjectURL(blob);
+        } catch (error) {
+          if (cardPreview === preview) cardPreview = null;
+          showAppError(error.message);
+          return;
+        }
+      }
+      const box = document.getElementById('card-svg-box');
+      if (box?.dataset.campaign === campId && cardPreview.url) {
+        const image = document.createElement('img');
+        image.alt = '카드뉴스 미리보기';
+        image.src = cardPreview.url;
+        box.replaceChildren(image);
+      }
     }
 
     function renderQa() {
-      const list = appState.campaigns.filter(c => qaFilter === 'all' ? true : c.status === qaFilter);
+      const list = appState.campaigns.filter(c => qaFilter === 'all'
+        || (qaFilter === 'delivery' ? deliveryCampaignStatuses.includes(c.status) : c.status === qaFilter));
       document.getElementById('qa-list').innerHTML = list.slice(0, 15).map(c => `
         <div class="subcard row" style="cursor:pointer; ${selectedCampaignId === c.id ? 'border-color:var(--primary);' : ''}" onclick="selectCampaign('${c.id}')">
           <div>
             <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
               <span class="muted">${c.id}</span>
               <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span>
-              <span class="tag">${c.category}</span>
+              <span class="tag">${escapeHtml(c.category)}</span>
               ${c.media?.rendered ? '<span class="tag">🎨 미디어</span>' : ''}
             </div>
-            <div style="font-weight:600;">${c.title}</div>
+            <div style="font-weight:600;">${escapeHtml(c.title)}</div>
             <div class="muted">${c.channels.join(', ')} · ${c.sub_id}</div>
           </div>
-          ${(c.status === 'pending_qa' || c.status === 'rejected') ? `<button class="primary" onclick="event.stopPropagation(); approveCampaign('${c.id}')">승인·발행</button>` : ''}
+          ${(c.status === 'pending_qa') ? `<button class="primary" onclick="event.stopPropagation(); approveCampaign('${c.id}')">승인·발행</button>` : ''}
         </div>
       `).join('') || '<div class="muted">표시할 캠페인이 없습니다.</div>';
 
       const c = appState.campaigns.find(x => x.id === selectedCampaignId) || appState.campaigns[0];
       if (!c) return;
-      if (lastRenderedCardId === c.id && document.getElementById('card-svg-box')) {
-        // 체크리스트와 발행 결과만 간단 갱신
-      }
-      lastRenderedCardId = c.id;
       document.getElementById('qa-detail').innerHTML = `
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div>
-            <div class="muted">${c.id} · ${c.category}</div>
-            <div style="font-weight:700; font-size:14px; color:var(--text);">${c.title}</div>
+            <div class="muted">${c.id} · ${escapeHtml(c.category)}</div>
+            <div style="font-weight:700; font-size:14px; color:var(--text);">${escapeHtml(c.title)}</div>
           </div>
           <div class="subcard">
             <div class="row" style="margin-bottom:6px;">
@@ -640,49 +695,83 @@
                 <button onclick="downloadBundle('${c.id}')">🎬 PC 숏폼 번들</button>
               </div>
             </div>
-            <div id="card-svg-box" class="card-preview"><span class="muted">카드뉴스 로딩 중...</span></div>
+            <div id="card-svg-box" data-campaign="${c.id}" class="card-preview"><span class="muted">카드뉴스 로딩 중...</span></div>
           </div>
           <div class="subcard">
             <div style="font-weight:600; color:var(--text); margin-bottom:4px;">🎬 15초 숏폼 대본</div>
-            <pre style="margin:0; white-space:pre-wrap; font-family:inherit; font-size:12px; color:var(--text);">${c.media.shortform_script}</pre>
+            <pre style="margin:0; white-space:pre-wrap; font-family:inherit; font-size:12px; color:var(--text);">${escapeHtml(c.media.shortform_script)}</pre>
           </div>
           <div class="subcard">
             <div style="font-weight:600; color:var(--text); margin-bottom:4px;">생성된 발행 원고</div>
-            <div style="color:var(--text); font-size:12px;">${c.copy_draft}</div>
+            <div style="color:var(--text); font-size:12px;">${escapeHtml(c.copy_draft)}</div>
           </div>
           <div class="subcard" style="display:flex; flex-direction:column; gap:4px;">
             <div style="font-weight:600; color:var(--text);">윤검수 체크리스트</div>
             <div class="row"><span>금지어 필터</span><span>${c.qa_checks.forbidden_words_ok ? '✅ 통과' : '❌ 감지'}</span></div>
             <div class="row"><span>공정위 문구</span><span>${c.qa_checks.disclosure_tag_ok ? '✅ 포함' : '❌ 누락'}</span></div>
             <div class="row"><span>미디어 생성</span><span>${c.qa_checks.media_ready_ok ? '✅ 완료' : '⏳ 대기'}</span></div>
-            <div class="row"><span>링크 상태</span><span>${c.qa_checks.link_health_ok ? '✅ 200 OK' : '❌ 오류'}</span></div>
+            <div class="row"><span>링크 상태</span><span>${c.qa_checks.link_health_ok ? '✅ HTTPS 응답 확인' : '미확인'}</span></div>
+            <div class="muted">${escapeHtml(c.qa_checks.note)}</div>
           </div>
+          ${c.publish_results.length ? `<div class="subcard">
+            <strong>채널 전송 결과</strong>
+            ${c.publish_results.map(result => `<div class="row">
+              <span>${escapeHtml(result.channel)} · ${escapeHtml(deliveryStatusLabels[result.status])}</span>
+              <span class="muted">${escapeHtml(result.detail)}${result.retry_at ? ` · ${new Date(result.retry_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''}</span>
+              ${result.status === 'uncertain' ? `
+                <button data-channel="${escapeHtml(result.channel)}" data-action="confirm_received">수신 확인</button>
+                <button data-channel="${escapeHtml(result.channel)}" data-action="confirm_missing">미수신 확인</button>
+              ` : ''}
+              ${result.status === 'failed' && deliveryCampaignStatuses.includes(c.status)
+                ? `<button data-channel="${escapeHtml(result.channel)}" data-action="retry">이 채널 다시 전송</button>` : ''}
+            </div>`).join('')}
+          </div>` : ''}
           <div class="row">
-            <button class="primary" style="flex:1;" onclick="fixCampaign('${c.id}')">AI 교정 후 실발행</button>
-            <button style="flex:1;" onclick="rejectCampaign('${c.id}')">반려</button>
+            ${['pending_qa', 'rejected'].includes(c.status) && c.media.rendered
+              ? `<button class="primary" onclick="fixCampaign('${c.id}')">원고 교정 후 다시 검수</button>` : ''}
+            ${['in_progress', 'pending_qa', 'ready_to_publish'].includes(c.status) && !c.publish_results.length
+              ? `<button onclick="rejectCampaign('${c.id}')">반려</button>` : ''}
           </div>
         </div>
       `;
+      document.querySelectorAll('#qa-detail button[data-action]').forEach(button => {
+        button.addEventListener('click', async () => {
+          const { channel, action } = button.dataset;
+          if (action === 'retry' && !window.confirm(`${channel} 채널로 다시 전송하시겠습니까?`)) return;
+          await apiFetch(`/api/campaigns/${c.id}/deliveries/${encodeURIComponent(channel)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(action)
+          });
+          await fetchState();
+        });
+      });
       loadCardSvgPreview(c.id);
     }
 
     function renderLogs() {
       document.getElementById('log-stream').innerHTML = appState.logs.map(l =>
-        `<div class="log-line tone-${l.tone}"><span class="muted">[${l.time}]</span> <strong>[${l.actor}]</strong> ${l.message}</div>`
+        `<div class="log-line tone-${escapeHtml(l.tone)}"><span class="muted">[${escapeHtml(l.time)}]</span> <strong>[${escapeHtml(l.actor)}]</strong> ${escapeHtml(l.message)}</div>`
       ).join('');
     }
 
     window.selectStaff = (id) => { selectedStaffId = id; renderOffice(); };
     window.selectCampaign = (id) => { selectedCampaignId = id; renderQa(); };
     window.openQa = (id) => { selectedCampaignId = id; switchTab('qa'); renderQa(); };
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     window.downloadSrt = (id) => {
       const c = appState.campaigns.find(x => x.id === id);
       if (!c) return;
       const blob = new Blob([c.media.srt_subtitles], { type: 'text/plain;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${c.id}_subtitles.srt`;
-      a.click();
+      downloadBlob(blob, `${c.id}_subtitles.srt`);
     };
     window.savePrompt = async (id) => {
       const val = document.getElementById('prompt-editor').value;
@@ -691,6 +780,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ system_prompt: val })
       });
+      if (promptDrafts.get(id) === val) promptDrafts.delete(id);
       await fetchState();
     };
     window.approveCampaign = async (id) => { await apiFetch(`/api/campaigns/${id}/approve`, { method: 'POST' }); await fetchState(); };
@@ -715,7 +805,11 @@
     document.getElementById('btn-inject').addEventListener('click', () => offerModal.classList.remove('hidden'));
     document.getElementById('btn-close-offer').addEventListener('click', () => offerModal.classList.add('hidden'));
     document.getElementById('btn-sample-offer').addEventListener('click', async () => {
-      await apiFetch('/api/offers/inject', { method: 'POST' });
+      await apiFetch('/api/offers/inject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: 'null'
+      });
       offerModal.classList.add('hidden');
       await fetchState();
     });
@@ -757,10 +851,7 @@
       const res = await apiFetch(`/api/campaigns/${id}/bundle.json`);
       const txt = await res.text();
       const blob = new Blob([txt], { type: 'application/json;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${id}_bundle.json`;
-      a.click();
+      downloadBlob(blob, `${id}_bundle.json`);
     };
 
     document.getElementById('publish-form').addEventListener('submit', async (e) => {
@@ -796,9 +887,9 @@
         const res = await apiFetch('/api/publish-test', { method: 'POST' });
         const results = await res.json();
         if (!results.length) {
-          msgEl.textContent = '⚠️ 활성화된 발행 채널이 없습니다. 텔레그램 또는 Webhook을 체크하고 저장해 주세요.';
+          msgEl.textContent = '⚠️ 활성화된 발행 채널이 없습니다. 발행 채널을 켜고 설정을 저장해 주세요.';
         } else {
-          msgEl.textContent = results.map(r => `${r.success ? '✅' : '❌'} [${r.channel}] ${r.detail}`).join(' / ');
+          msgEl.textContent = results.map(r => `${r.status === 'sent' ? '✅' : '❌'} [${r.channel}] ${r.detail}`).join(' / ');
         }
         await fetchState();
       } catch (err) {
@@ -826,9 +917,13 @@
     document.getElementById('btn-auto-run-now').addEventListener('click', async () => {
       const msgEl = document.getElementById('auto-save-msg');
       msgEl.textContent = '⏳ 시트에서 오퍼 가져오는 중...';
-      const res = await apiFetch('/api/auto-schedule/run-now', { method: 'POST' });
-      const data = await res.json();
-      msgEl.textContent = data.ok ? `✅ 1건 수집 완료 (${data.campaign_id}) -> 파이프라인 투입됨` : `⚠️ ${data.message}`;
+      try {
+        const res = await apiFetch('/api/auto-schedule/run-now', { method: 'POST' });
+        const data = await res.json();
+        msgEl.textContent = data.ok ? `✅ ${data.campaign_id} 수집 완료` : `⚠️ ${data.message}`;
+      } catch (error) {
+        msgEl.textContent = error.message;
+      }
       await fetchState();
       syncPublishForm();
     });
@@ -856,7 +951,7 @@
       await fetchState();
     });
 
-    initAuth();
+    initAuth().catch(error => showAuthError(error.message));
   </script>
 </body>
 </html>

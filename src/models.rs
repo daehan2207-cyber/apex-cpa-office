@@ -1,6 +1,7 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaffMember {
     pub id: String,
     pub is_ceo: bool,
@@ -21,11 +22,17 @@ pub struct StaffMember {
 pub enum CampaignStatus {
     InProgress,
     PendingQa,
+    ReadyToPublish,
+    Publishing,
     Published,
+    PartiallyPublished,
+    PublishFailed,
+    NeedsReview,
+    DemoComplete,
     Rejected,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QaChecklist {
     pub forbidden_words_ok: bool,
     pub disclosure_tag_ok: bool,
@@ -34,7 +41,7 @@ pub struct QaChecklist {
     pub note: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaAssets {
     pub card_headline: String,
     pub card_subtext: String,
@@ -43,7 +50,7 @@ pub struct MediaAssets {
     pub rendered: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishChannelsConfig {
     pub telegram_enabled: bool,
     pub telegram_chat_id: String,
@@ -57,14 +64,29 @@ pub struct PublishChannelsConfig {
     pub webhook_url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PublishResult {
-    pub channel: String,
-    pub success: bool,
-    pub detail: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    Pending,
+    Sending,
+    RetryScheduled,
+    Sent,
+    Failed,
+    Uncertain,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishResult {
+    pub channel: String,
+    pub status: DeliveryStatus,
+    pub detail: String,
+    pub attempts: u32,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub retry_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Campaign {
     pub id: String,
     pub title: String,
@@ -81,11 +103,14 @@ pub struct Campaign {
     pub media: MediaAssets,
     pub qa_checks: QaChecklist,
     pub publish_results: Vec<PublishResult>,
+    pub is_demo: bool,
+    pub publish_config_revision: Option<u64>,
+    pub next_link_check_at: Option<DateTime<Utc>>,
     pub created_at: String,
     pub published_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficeLog {
     pub time: String,
     pub actor: String,
@@ -94,7 +119,7 @@ pub struct OfficeLog {
     pub tone: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct OfficeStats {
     pub published: u64,
     pub rejected: u64,
@@ -104,18 +129,19 @@ pub struct OfficeStats {
     pub clicks: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoScheduleConfig {
     pub enabled: bool,
     pub feed_url: String,
     pub daily_limit: u32,
     pub interval_minutes: u64,
     pub published_today: u32,
-    pub last_run_at: Option<String>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub fetching: bool,
     pub last_feed_status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficeState {
     pub running: bool,
     pub manual_qa: bool,
@@ -127,6 +153,7 @@ pub struct OfficeState {
     pub logs: Vec<OfficeLog>,
     pub stats: OfficeStats,
     pub publish_config: PublishChannelsConfig,
+    pub publish_config_revision: u64,
     pub auto_schedule: AutoScheduleConfig,
 }
 
@@ -136,7 +163,7 @@ pub struct EngineConfigPayload {
     pub speed_ms: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct InjectOfferPayload {
     pub title: Option<String>,
     pub category: Option<String>,
@@ -145,7 +172,7 @@ pub struct InjectOfferPayload {
     pub affiliate_url: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct HireStaffPayload {
     pub name: String,
     pub role: String,
@@ -179,4 +206,12 @@ pub struct UpdateAutoSchedulePayload {
     pub feed_url: Option<String>,
     pub daily_limit: Option<u32>,
     pub interval_minutes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryAction {
+    ConfirmReceived,
+    ConfirmMissing,
+    Retry,
 }

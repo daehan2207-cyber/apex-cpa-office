@@ -1,8 +1,12 @@
 mod models;
+mod network;
 mod processor;
+mod publishing;
+mod storage;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    error::Error,
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
@@ -15,13 +19,16 @@ use axum::{
     routing::{delete, get, patch, post},
     Json, Router,
 };
+use chrono::Utc;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use crate::models::{
-    EngineConfigPayload, HireStaffPayload, InjectOfferPayload, OfficeState, PublishResult,
-    UpdateAutoSchedulePayload, UpdatePublishConfigPayload, UpdateStaffPayload,
+    Campaign, CampaignStatus, EngineConfigPayload, HireStaffPayload, InjectOfferPayload,
+    OfficeState, UpdateAutoSchedulePayload, UpdatePublishConfigPayload, UpdateStaffPayload,
 };
+use crate::storage::{Credentials, DurableOffice, SavedOffice};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const FIREBASE_CONFIG_JSON: &str = include_str!("../firebase-applet-config.json");
@@ -29,93 +36,70 @@ const OWNER_EMAIL: &str = "daehan2207@gmail.com";
 
 #[derive(Clone)]
 struct AppContext {
-    office: Arc<RwLock<OfficeState>>,
+    office: Arc<DurableOffice>,
     http: reqwest::Client,
     firebase_api_key: String,
-    telegram_bot_token: Arc<RwLock<String>>,
-    wp_app_password: Arc<RwLock<String>>,
-    last_schedule_tick: Arc<RwLock<Option<Instant>>>,
-    token_cache: Arc<RwLock<HashMap<String, (String, Instant)>>>,
+    owner_email: String,
+    telegram_env: Option<String>,
+    wordpress_env: Option<String>,
+    webhook_token: String,
+    affiliate_hosts: HashSet<String>,
+    token_cache: Arc<RwLock<HashMap<String, Instant>>>,
 }
 
-#[derive(Deserialize)]
-struct LookupResponse {
-    users: Option<Vec<LookupUser>>,
-}
-
-#[derive(Deserialize)]
-struct LookupUser {
-    email: Option<String>,
-    #[serde(rename = "emailVerified")]
-    email_verified: Option<bool>,
+fn setting(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 #[tokio::main]
-async fn main() {
-    let cfg: serde_json::Value =
-        serde_json::from_str(FIREBASE_CONFIG_JSON).expect("valid firebase-applet-config.json");
-    let firebase_api_key = cfg["apiKey"]
+async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let config: Value = serde_json::from_str(FIREBASE_CONFIG_JSON)?;
+    let firebase_api_key = config["apiKey"]
         .as_str()
-        .expect("apiKey in firebase-applet-config.json")
-        .to_string();
-
-    let tg_token = std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default();
-    let tg_chat = std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default();
-    let webhook_url = std::env::var("PUBLISH_WEBHOOK_URL").unwrap_or_default();
-
+        .ok_or("Firebase API key not configured")?
+        .to_owned();
+    let telegram_env = setting("TELEGRAM_BOT_TOKEN");
+    let wordpress_env = setting("WP_APP_PASSWORD");
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()?;
+    let office = DurableOffice::open(
+        http.clone(),
+        SavedOffice {
+            office: OfficeState::new(
+                telegram_env.is_some(),
+                setting("TELEGRAM_CHAT_ID").unwrap_or_default(),
+                setting("PUBLISH_WEBHOOK_URL").unwrap_or_default(),
+            ),
+            credentials: Credentials::default(),
+            seen_feed_links: Default::default(),
+        },
+    )
+    .await?;
     let ctx = AppContext {
-        office: Arc::new(RwLock::new(OfficeState::new(
-            !tg_token.is_empty(),
-            tg_chat,
-            webhook_url,
-        ))),
-        http: reqwest::Client::new(),
+        office: Arc::new(office),
+        http,
         firebase_api_key,
-        telegram_bot_token: Arc::new(RwLock::new(tg_token)),
-        wp_app_password: Arc::new(RwLock::new(String::new())),
-        last_schedule_tick: Arc::new(RwLock::new(None)),
-        token_cache: Arc::new(RwLock::new(HashMap::new())),
+        owner_email: setting("APEX_OWNER_EMAIL").unwrap_or_else(|| OWNER_EMAIL.to_string()),
+        telegram_env,
+        wordpress_env,
+        webhook_token: setting("APEX_WEBHOOK_TOKEN").unwrap_or_default(),
+        affiliate_hosts: setting("APEX_AFFILIATE_HOSTS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|host| host.trim().to_ascii_lowercase())
+            .filter(|host| !host.is_empty())
+            .collect(),
+        token_cache: Default::default(),
     };
 
-    // 백그라운드 비동기 AI 사무실 프로세서 루프
-    let bg_ctx = ctx.clone();
-    tokio::spawn(async move {
-        loop {
-            // 무인 스케줄러 체크
-            let should_pull = {
-                let guard = bg_ctx.office.read().await;
-                if guard.running
-                    && guard.auto_schedule.enabled
-                    && guard.auto_schedule.published_today < guard.auto_schedule.daily_limit
-                {
-                    let last = bg_ctx.last_schedule_tick.read().await;
-                    match *last {
-                        None => true,
-                        Some(inst) => {
-                            inst.elapsed() >= Duration::from_secs(guard.auto_schedule.interval_minutes.max(1) * 60)
-                        }
-                    }
-                } else {
-                    false
-                }
-            };
-            if should_pull {
-                *bg_ctx.last_schedule_tick.write().await = Some(Instant::now());
-                let _ = pull_next_offer_from_feed(&bg_ctx).await;
-            }
-
-            let (sleep_ms, published_id) = {
-                let mut guard = bg_ctx.office.write().await;
-                let pub_id = guard.tick();
-                (guard.speed_ms, pub_id)
-            };
-            if let Some(camp_id) = published_id {
-                dispatch_external_publish(&bg_ctx, &camp_id).await;
-            }
-            tokio::time::sleep(Duration::from_millis(sleep_ms.max(250))).await;
-        }
-    });
-
+    tokio::spawn(background(ctx.clone()));
     let app = Router::new()
         .route("/", get(serve_index))
         .route("/health", get(|| async { StatusCode::OK }))
@@ -133,268 +117,116 @@ async fn main() {
         .route("/api/campaigns/:id/approve", post(approve_campaign))
         .route("/api/campaigns/:id/fix", post(fix_campaign))
         .route("/api/campaigns/:id/reject", post(reject_campaign))
+        .route(
+            "/api/campaigns/:id/deliveries/:channel",
+            post(update_delivery),
+        )
         .route("/api/staff", post(hire_staff))
         .route("/api/staff/:id", patch(update_staff))
         .route("/api/logs", delete(clear_logs))
         .with_state(ctx);
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    let port = setting("PORT")
+        .map(|v| v.parse::<u16>())
+        .transpose()?
         .unwrap_or(8080);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    println!("APEX CPA AI Office (Rust) running on http://{}", addr);
-
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("APEX CPA AI Office (Rust) running on http://{addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
 }
 
-async fn dispatch_external_publish(ctx: &AppContext, camp_id: &str) {
-    let (pub_cfg, camp_opt) = {
-        let guard = ctx.office.read().await;
-        let camp = guard.campaigns.iter().find(|c| c.id == camp_id).cloned();
-        (guard.publish_config.clone(), camp)
-    };
-    let Some(camp) = camp_opt else { return };
-
-    let mut results: Vec<PublishResult> = Vec::new();
-
-    // 1. 텔레그램 채널 실발행
-    if pub_cfg.telegram_enabled && !pub_cfg.telegram_chat_id.is_empty() {
-        let token = ctx.telegram_bot_token.read().await.clone();
-        if !token.is_empty() {
-            let text = format!(
-                "📢 <b>{}</b>\n\n{}\n\n👉 <a href=\"{}\">자세히 확인하기</a>\n<code>Sub-ID: {}</code>",
-                camp.title, camp.copy_draft, camp.tracking_url, camp.sub_id
-            );
-            let url = format!("https://api.telegram.org/bot{}/sendMessage", token);
-            let res = ctx
-                .http
-                .post(&url)
-                .json(&serde_json::json!({
-                    "chat_id": pub_cfg.telegram_chat_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": false
-                }))
-                .send()
-                .await;
-
-            match res {
-                Ok(r) if r.status().is_success() => {
-                    results.push(PublishResult {
-                        channel: "Telegram".to_string(),
-                        success: true,
-                        detail: format!("채널({}) 실제 메시지 발송 완료", pub_cfg.telegram_chat_id),
-                    });
-                }
-                Ok(r) => {
-                    let st = r.status();
-                    let body_txt = r.text().await.unwrap_or_default();
-                    let detail = serde_json::from_str::<serde_json::Value>(&body_txt)
-                        .ok()
-                        .and_then(|v| v["description"].as_str().map(String::from))
-                        .unwrap_or_else(|| format!("HTTP {} 오류", st));
-                    results.push(PublishResult {
-                        channel: "Telegram".to_string(),
-                        success: false,
-                        detail: format!("텔레그램 오류: {}", detail),
-                    });
-                }
-                Err(e) => {
-                    results.push(PublishResult {
-                        channel: "Telegram".to_string(),
-                        success: false,
-                        detail: format!("네트워크 오류: {}", e),
-                    });
-                }
+async fn background(ctx: AppContext) {
+    let refresh_period = Duration::from_secs(20);
+    let mut next_refresh = Instant::now() + refresh_period;
+    loop {
+        if Instant::now() >= next_refresh {
+            if let Err(error) = ctx.office.refresh().await {
+                eprintln!("Could not refresh office state: {error}");
             }
+            next_refresh = Instant::now() + refresh_period;
         }
-    }
-
-    // 2. 워드프레스(WordPress) 블로그 자동 포스팅
-    if pub_cfg.wp_enabled && !pub_cfg.wp_site_url.is_empty() && !pub_cfg.wp_username.is_empty() {
-        let wp_pass = ctx.wp_app_password.read().await.clone();
-        if !wp_pass.is_empty() {
-            let base = pub_cfg.wp_site_url.trim_end_matches('/');
-            let endpoint = format!("{}/wp-json/wp/v2/posts", base);
-            let html_content = format!(
-                "<p><strong>[{}]</strong> {}</p><p>{}</p><p><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"display:inline-block;padding:12px 20px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold;\">핵심 조건 지금 확인하기 →</a></p><p><small>※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다. (Sub-ID: {})</small></p>",
-                camp.category, camp.title, camp.copy_draft, camp.tracking_url, camp.sub_id
-            );
-            let status_val = if pub_cfg.wp_post_status == "draft" { "draft" } else { "publish" };
-            let res = ctx
-                .http
-                .post(&endpoint)
-                .basic_auth(&pub_cfg.wp_username, Some(&wp_pass))
-                .json(&serde_json::json!({
-                    "title": format!("[{}] {} 핵심 정리", camp.category, camp.title),
-                    "content": html_content,
-                    "status": status_val
-                }))
-                .send()
-                .await;
-
-            match res {
-                Ok(r) if r.status().is_success() => {
-                    results.push(PublishResult {
-                        channel: "WordPress".to_string(),
-                        success: true,
-                        detail: format!("워드프레스({}) 포스팅 완료 ({})", base, status_val),
-                    });
-                }
-                Ok(r) => {
-                    results.push(PublishResult {
-                        channel: "WordPress".to_string(),
-                        success: false,
-                        detail: format!("워드프레스 HTTP {} 오류", r.status()),
-                    });
-                }
-                Err(e) => {
-                    results.push(PublishResult {
-                        channel: "WordPress".to_string(),
-                        success: false,
-                        detail: format!("워드프레스 네트워크 오류: {}", e),
-                    });
-                }
-            }
-        }
-    }
-
-    // 3. 범용 Webhook (n8n / Make / PC 로컬 워커) 실발행
-    if pub_cfg.webhook_enabled && !pub_cfg.webhook_url.is_empty() {
-        let payload = serde_json::json!({
-            "campaign_id": camp.id,
-            "title": camp.title,
-            "category": camp.category,
-            "payout": camp.payout,
-            "epc": camp.epc,
-            "copy_draft": camp.copy_draft,
-            "tracking_url": camp.tracking_url,
-            "sub_id": camp.sub_id,
-            "shortform_script": camp.media.shortform_script,
-            "srt_subtitles": camp.media.srt_subtitles,
-            "card_svg": processor::render_card_svg(&camp),
-        });
-        let res = ctx.http.post(&pub_cfg.webhook_url).json(&payload).send().await;
-        match res {
-            Ok(r) if r.status().is_success() => {
-                results.push(PublishResult {
-                    channel: "Webhook".to_string(),
-                    success: true,
-                    detail: format!("Webhook 전송 성공 (HTTP {})", r.status()),
-                });
-            }
-            Ok(r) => {
-                results.push(PublishResult {
-                    channel: "Webhook".to_string(),
-                    success: false,
-                    detail: format!("Webhook HTTP {} 오류", r.status()),
-                });
-            }
-            Err(e) => {
-                results.push(PublishResult {
-                    channel: "Webhook".to_string(),
-                    success: false,
-                    detail: format!("Webhook 오류: {}", e),
-                });
-            }
-        }
-    }
-
-    if !results.is_empty() {
-        let mut guard = ctx.office.write().await;
-        for r in &results {
-            if r.success {
-                guard.stats.external_sent += 1;
-                guard.push_log(
-                    "윤검수(실발행)",
-                    format!("📡 {} → [{}] {}", camp.id, r.channel, r.detail),
-                    "success",
-                );
-            } else {
-                guard.push_log(
-                    "윤검수(실발행)",
-                    format!("⚠️ {} → [{}] 실패: {}", camp.id, r.channel, r.detail),
-                    "error",
-                );
-            }
-        }
-        if let Some(c) = guard.campaigns.iter_mut().find(|x| x.id == camp_id) {
-            c.publish_results.extend(results);
+        if let Ok(speed) = ctx
+            .office
+            .update(|state| {
+                let office = &mut state.office;
+                publishing::maintain_status(office, Utc::now());
+                office.tick();
+                Ok(office.speed_ms)
+            })
+            .await
+        {
+            publishing::dispatch_next(&ctx).await;
+            let _ = pull_feed(&ctx, false).await;
+            tokio::time::sleep(Duration::from_millis(speed.max(250))).await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 }
 
-async fn verify_owner(ctx: &AppContext, headers: &HeaderMap) -> Result<String, StatusCode> {
-    let auth = headers
+#[derive(Deserialize)]
+struct LookupResponse {
+    users: Option<Vec<LookupUser>>,
+}
+
+#[derive(Deserialize)]
+struct LookupUser {
+    email: Option<String>,
+    #[serde(rename = "emailVerified")]
+    email_verified: Option<bool>,
+}
+
+async fn verify_owner(ctx: &AppContext, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let token = headers
         .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    let token = auth
-        .strip_prefix("Bearer ")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::trim)
-        .filter(|t| !t.is_empty())
+        .filter(|token| !token.is_empty())
         .ok_or(StatusCode::UNAUTHORIZED)?;
-
+    if ctx
+        .token_cache
+        .read()
+        .await
+        .get(token)
+        .is_some_and(|expiry| Instant::now() < *expiry)
     {
-        let cache = ctx.token_cache.read().await;
-        if let Some((email, exp)) = cache.get(token) {
-            if Instant::now() < *exp {
-                if email.eq_ignore_ascii_case(OWNER_EMAIL) {
-                    return Ok(email.clone());
-                } else {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-            }
-        }
+        return Ok(());
     }
-
-    let url = format!(
-        "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={}",
-        ctx.firebase_api_key
-    );
-    let resp = ctx
+    let response = ctx
         .http
-        .post(&url)
-        .json(&serde_json::json!({ "idToken": token }))
+        .post("https://identitytoolkit.googleapis.com/v1/accounts:lookup")
+        .query(&[("key", &ctx.firebase_api_key)])
+        .json(&json!({"idToken": token}))
         .send()
         .await
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
-
-    if !resp.status().is_success() {
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !response.status().is_success() {
         return Err(StatusCode::UNAUTHORIZED);
     }
-
-    let data: LookupResponse = resp.json().await.map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let data: LookupResponse = response
+        .json()
+        .await
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
     let user = data
         .users
-        .and_then(|mut u| u.pop())
+        .and_then(|mut users| users.pop())
         .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    let email = user.email.ok_or(StatusCode::UNAUTHORIZED)?;
-    let verified = user.email_verified.unwrap_or(false);
-    if !verified {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
+    if user.email_verified != Some(true)
+        || !user
+            .email
+            .is_some_and(|email| email.eq_ignore_ascii_case(&ctx.owner_email))
     {
-        let mut cache = ctx.token_cache.write().await;
-        if cache.len() > 64 {
-            cache.clear();
-        }
-        cache.insert(
-            token.to_string(),
-            (email.clone(), Instant::now() + Duration::from_secs(60)),
-        );
-    }
-
-    if !email.eq_ignore_ascii_case(OWNER_EMAIL) {
         return Err(StatusCode::FORBIDDEN);
     }
-
-    Ok(email)
+    let mut cache = ctx.token_cache.write().await;
+    cache.retain(|_, expires| Instant::now() < *expires);
+    if cache.len() < 64 {
+        cache.insert(token.to_string(), Instant::now() + Duration::from_secs(60));
+    }
+    Ok(())
 }
 
 async fn serve_index() -> Html<&'static str> {
@@ -408,315 +240,553 @@ async fn serve_firebase_config() -> impl IntoResponse {
     )
 }
 
-async fn get_state(State(ctx): State<AppContext>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let guard = ctx.office.read().await;
-    Json(guard.clone()).into_response()
+fn display_state(ctx: &AppContext, state: &SavedOffice) -> OfficeState {
+    let mut display = state.office.clone();
+    let mut history = 0;
+    display.campaigns.retain(|campaign| {
+        if matches!(
+            campaign.status,
+            CampaignStatus::InProgress
+                | CampaignStatus::PendingQa
+                | CampaignStatus::ReadyToPublish
+                | CampaignStatus::Publishing
+                | CampaignStatus::NeedsReview
+        ) {
+            return true;
+        }
+        history += 1;
+        history <= 60
+    });
+    display.publish_config.telegram_bot_token_set =
+        ctx.telegram_env.is_some() || !state.credentials.telegram.is_empty();
+    display.publish_config.wp_app_password_set =
+        ctx.wordpress_env.is_some() || !state.credentials.wordpress.is_empty();
+    display.auto_schedule.published_today = publishing::daily_usage(&state.office, Utc::now()).0;
+    display
+}
+
+async fn get_state(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<OfficeState>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    Ok(Json(
+        ctx.office.read(|state| display_state(&ctx, state)).await,
+    ))
 }
 
 async fn get_campaign_card_svg(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let guard = ctx.office.read().await;
-    if let Some(camp) = guard.campaigns.iter().find(|c| c.id == id) {
-        let svg = processor::render_card_svg(camp);
-        ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+) -> Result<impl IntoResponse, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    let card = ctx
+        .office
+        .read(|state| {
+            state
+                .office
+                .campaigns
+                .iter()
+                .find(|c| c.id == id)
+                .map(processor::render_card_svg)
+        })
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], card))
+}
+
+fn bundle(campaign: &Campaign) -> Value {
+    json!({
+        "campaign_id": campaign.id,
+        "title": campaign.title,
+        "category": campaign.category,
+        "payout": campaign.payout,
+        "epc": campaign.epc,
+        "copy_draft": campaign.copy_draft,
+        "tracking_url": campaign.tracking_url,
+        "sub_id": campaign.sub_id,
+        "shortform_script": campaign.media.shortform_script,
+        "srt_subtitles": campaign.media.srt_subtitles,
+        "card_svg": processor::render_card_svg(campaign),
+    })
 }
 
 async fn get_campaign_bundle(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let guard = ctx.office.read().await;
-    if let Some(camp) = guard.campaigns.iter().find(|c| c.id == id) {
-        let bundle = serde_json::json!({
-            "campaign_id": camp.id,
-            "title": camp.title,
-            "category": camp.category,
-            "payout": camp.payout,
-            "epc": camp.epc,
-            "copy_draft": camp.copy_draft,
-            "tracking_url": camp.tracking_url,
-            "sub_id": camp.sub_id,
-            "shortform_script": camp.media.shortform_script,
-            "srt_subtitles": camp.media.srt_subtitles,
-            "card_svg": processor::render_card_svg(camp),
-        });
-        Json(bundle).into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+) -> Result<Json<Value>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    let item = ctx
+        .office
+        .read(|state| {
+            state
+                .office
+                .campaigns
+                .iter()
+                .find(|c| c.id == id)
+                .map(bundle)
+        })
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(item))
 }
 
-async fn toggle_engine(State(ctx): State<AppContext>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    guard.running = !guard.running;
-    let msg = if guard.running {
-        "사무실 자동화 프로세서를 재가동합니다."
-    } else {
-        "사무실 자동화 프로세서를 일시정지했습니다."
-    };
-    let tone = if guard.running { "info" } else { "warn" };
-    guard.push_log("한대표(CEO)", msg, tone);
-    Json(guard.clone()).into_response()
+async fn toggle_engine(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<OfficeState>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            state.office.running = !state.office.running;
+            let message = if state.office.running {
+                "자동화 재개"
+            } else {
+                "새 작업 시작을 일시정지했습니다"
+            };
+            state.office.push_log("한대표(CEO)", message, "info");
+            Ok(Json(display_state(&ctx, state)))
+        })
+        .await
 }
 
 async fn update_engine_config(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Json(payload): Json<EngineConfigPayload>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    if let Some(manual) = payload.manual_qa {
-        guard.manual_qa = manual;
-        guard.push_log(
-            "윤검수(QA·발행)",
-            if manual {
-                "검수 모드 변경: 사용자 수동 승인 후 발행"
-            } else {
-                "검수 모드 변경: AI 자동 검수 및 즉시 발행"
-            },
-            "warn",
-        );
-    }
-    if let Some(speed) = payload.speed_ms {
-        guard.speed_ms = speed.clamp(250, 5000);
-    }
-    Json(guard.clone()).into_response()
+) -> Result<Json<OfficeState>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            let office = &mut state.office;
+            if let Some(manual) = payload.manual_qa {
+                office.manual_qa = manual;
+                if manual {
+                    for campaign in &mut office.campaigns {
+                        if campaign.status == CampaignStatus::ReadyToPublish
+                            && campaign.publish_results.is_empty()
+                        {
+                            campaign.status = CampaignStatus::PendingQa;
+                        }
+                    }
+                }
+            }
+            if let Some(speed) = payload.speed_ms {
+                office.speed_ms = speed.clamp(250, 5000);
+            }
+            Ok(Json(display_state(&ctx, state)))
+        })
+        .await
 }
 
 async fn update_publish_config(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Json(payload): Json<UpdatePublishConfigPayload>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    if let Some(tok) = payload.telegram_bot_token {
-        let cleaned: String = tok.split_whitespace().collect();
-        let cleaned = cleaned.strip_prefix("bot").unwrap_or(&cleaned).to_string();
-        if !cleaned.is_empty() {
-            *ctx.telegram_bot_token.write().await = cleaned;
-            ctx.office.write().await.publish_config.telegram_bot_token_set = true;
-        }
-    }
-    if let Some(pass) = payload.wp_app_password {
-        let trimmed = pass.trim().to_string();
-        if !trimmed.is_empty() {
-            *ctx.wp_app_password.write().await = trimmed;
-            ctx.office.write().await.publish_config.wp_app_password_set = true;
-        }
-    }
-    let mut guard = ctx.office.write().await;
-    if let Some(en) = payload.telegram_enabled {
-        guard.publish_config.telegram_enabled = en;
-    }
-    if let Some(chat) = payload.telegram_chat_id {
-        guard.publish_config.telegram_chat_id = chat.trim().to_string();
-    }
-    if let Some(en) = payload.wp_enabled {
-        guard.publish_config.wp_enabled = en;
-    }
-    if let Some(url) = payload.wp_site_url {
-        guard.publish_config.wp_site_url = url.trim().to_string();
-    }
-    if let Some(user) = payload.wp_username {
-        guard.publish_config.wp_username = user.trim().to_string();
-    }
-    if let Some(st) = payload.wp_post_status {
-        guard.publish_config.wp_post_status = st.trim().to_string();
-    }
-    if let Some(en) = payload.webhook_enabled {
-        guard.publish_config.webhook_enabled = en;
-    }
-    if let Some(url) = payload.webhook_url {
-        guard.publish_config.webhook_url = url.trim().to_string();
-    }
-    guard.push_log(
-        "윤검수(실발행)",
-        "외부 발행 채널(텔레그램/Webhook) 설정이 업데이트되었습니다.",
-        "info",
-    );
-    Json(guard.publish_config.clone()).into_response()
+) -> Result<Json<models::PublishChannelsConfig>, (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "채널 설정 권한 확인 실패"))?;
+    let updated = ctx
+        .office
+        .update(|state| {
+            let config = &mut state.office.publish_config;
+            let before = config.clone();
+            let credentials_before = state.credentials.clone();
+            if let Some(value) = &payload.telegram_bot_token {
+                let value = value.trim().strip_prefix("bot").unwrap_or(value.trim());
+                if ctx.telegram_env.is_none() && !value.is_empty() {
+                    if !value.split_once(':').is_some_and(|(id, key)| {
+                        !id.is_empty()
+                            && !key.is_empty()
+                            && id.bytes().all(|c| c.is_ascii_digit())
+                            && key
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    }) {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    state.credentials.telegram = value.into();
+                }
+            }
+            if let Some(value) = &payload.wp_app_password {
+                if ctx.wordpress_env.is_none() && !value.trim().is_empty() {
+                    state.credentials.wordpress = value.trim().into();
+                }
+            }
+            if let Some(value) = payload.telegram_enabled {
+                config.telegram_enabled = value;
+            }
+            if let Some(value) = &payload.telegram_chat_id {
+                config.telegram_chat_id = value.trim().into();
+            }
+            if let Some(value) = payload.wp_enabled {
+                config.wp_enabled = value;
+            }
+            if let Some(value) = &payload.wp_site_url {
+                config.wp_site_url = value.trim().into();
+            }
+            if let Some(value) = &payload.wp_username {
+                config.wp_username = value.trim().into();
+            }
+            if let Some(value) = &payload.wp_post_status {
+                if !matches!(value.as_str(), "draft" | "publish") {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                config.wp_post_status.clone_from(value);
+            }
+            if let Some(value) = payload.webhook_enabled {
+                config.webhook_enabled = value;
+            }
+            if let Some(value) = &payload.webhook_url {
+                config.webhook_url = value.trim().into();
+            }
+            config.telegram_bot_token_set =
+                ctx.telegram_env.is_some() || !state.credentials.telegram.is_empty();
+            config.wp_app_password_set =
+                ctx.wordpress_env.is_some() || !state.credentials.wordpress.is_empty();
+
+            if (config.telegram_enabled
+                && (!config.telegram_bot_token_set || config.telegram_chat_id.is_empty()))
+                || (config.wp_enabled
+                    && (!config.wp_app_password_set
+                        || config.wp_username.is_empty()
+                        || !network::public_https(&config.wp_site_url)
+                            .is_some_and(|url| url.query().is_none() && url.fragment().is_none())))
+                || (config.webhook_enabled && network::public_https(&config.webhook_url).is_none())
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if *config != before || state.credentials != credentials_before {
+                state.office.publish_config_revision += 1;
+            }
+            Ok(Json(config.clone()))
+        })
+        .await;
+    updated.map_err(|status| {
+        (
+            status,
+            if status == StatusCode::BAD_REQUEST {
+                "활성화한 채널의 HTTPS 주소와 인증 정보를 확인하세요"
+            } else {
+                "채널 설정을 저장할 수 없습니다"
+            },
+        )
+    })
 }
 
-async fn test_publish(State(ctx): State<AppContext>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let camp_id = {
-        let guard = ctx.office.read().await;
-        guard
-            .campaigns
-            .iter()
-            .find(|c| c.status == crate::models::CampaignStatus::Published)
-            .or_else(|| guard.campaigns.first())
-            .map(|c| c.id.clone())
-    };
-    let Some(id) = camp_id else {
-        return (StatusCode::BAD_REQUEST, "테스트할 캠페인이 없습니다.").into_response();
-    };
-    dispatch_external_publish(&ctx, &id).await;
-    let guard = ctx.office.read().await;
-    let results = guard
-        .campaigns
-        .iter()
-        .find(|c| c.id == id)
-        .map(|c| c.publish_results.clone())
-        .unwrap_or_default();
-    Json(results).into_response()
+async fn test_publish(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<models::PublishResult>>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    Ok(Json(publishing::test_publish(&ctx).await))
 }
 
-async fn pull_next_offer_from_feed(ctx: &AppContext) -> Result<String, String> {
-    let feed_url = {
-        let guard = ctx.office.read().await;
-        guard.auto_schedule.feed_url.clone()
-    };
-
-    if feed_url.is_empty() {
-        let mut guard = ctx.office.write().await;
-        let camp = guard.inject_sample_offer(None);
-        guard.auto_schedule.published_today += 1;
-        guard.auto_schedule.last_run_at = Some(processor::now_hms());
-        guard.auto_schedule.last_feed_status = format!("기본 오퍼 풀에서 1건 투입 ({})", camp.id);
-        return Ok(camp.id);
-    }
-
-    let body = ctx
-        .http
-        .get(&feed_url)
-        .send()
+async fn pull_feed(
+    ctx: &AppContext,
+    manual: bool,
+) -> Result<Option<String>, (StatusCode, &'static str)> {
+    let now = Utc::now();
+    let claim = ctx
+        .office
+        .update(|state| {
+            let office = &mut state.office;
+            let (sent, held) = publishing::daily_usage(office, now);
+            let schedule = &mut office.auto_schedule;
+            if !office.running || (!manual && !schedule.enabled) {
+                return if manual {
+                    Err(StatusCode::CONFLICT)
+                } else {
+                    Ok(None)
+                };
+            }
+            if schedule.last_run_at.is_some_and(|at| {
+                let age = (now - at).num_seconds();
+                (schedule.fetching && age < 90)
+                    || (!manual && age < schedule.interval_minutes as i64 * 60)
+            }) {
+                return if manual {
+                    Err(StatusCode::CONFLICT)
+                } else {
+                    Ok(None)
+                };
+            }
+            if sent + held >= schedule.daily_limit {
+                return if manual {
+                    Err(StatusCode::TOO_MANY_REQUESTS)
+                } else {
+                    Ok(None)
+                };
+            }
+            if network::sheet_url(&schedule.feed_url).is_none() {
+                return if manual {
+                    Err(StatusCode::BAD_REQUEST)
+                } else {
+                    Ok(None)
+                };
+            }
+            if !manual
+                && office.campaigns.iter().any(|campaign| {
+                    !campaign.is_demo
+                        && matches!(
+                            campaign.status,
+                            CampaignStatus::InProgress
+                                | CampaignStatus::ReadyToPublish
+                                | CampaignStatus::PendingQa
+                        )
+                })
+            {
+                return Ok(None);
+            }
+            schedule.last_run_at = Some(now);
+            schedule.fetching = true;
+            schedule.last_feed_status = "Google Sheets CSV 가져오는 중".into();
+            Ok(Some(schedule.feed_url.clone()))
+        })
         .await
-        .map_err(|e| format!("시트 요청 실패: {}", e))?
-        .text()
+        .map_err(|status| {
+            (
+                status,
+                match status {
+                    StatusCode::CONFLICT => {
+                        "자동화가 일시정지 중이거나 이미 시트를 가져오는 중입니다"
+                    }
+                    StatusCode::TOO_MANY_REQUESTS => "오늘의 전송 한도에 도달했습니다",
+                    StatusCode::BAD_REQUEST => "Google Sheets CSV 주소를 먼저 설정하세요",
+                    _ => "수집 상태를 저장할 수 없습니다",
+                },
+            )
+        })?;
+    let Some(url) = claim else { return Ok(None) };
+    let feed = network::fetch_offers(&ctx.http, &url).await;
+    let next = ctx
+        .office
+        .update(|state| {
+            let office = &mut state.office;
+            if office.auto_schedule.last_run_at != Some(now) {
+                return Ok(None);
+            }
+            office.auto_schedule.fetching = false;
+            if office.auto_schedule.feed_url != url
+                || !office.running
+                || (!manual && !office.auto_schedule.enabled)
+            {
+                return Ok(None);
+            }
+            let rows = match &feed {
+                Ok(rows) => rows,
+                Err(message) => {
+                    office.auto_schedule.last_feed_status = (*message).into();
+                    return Ok(None);
+                }
+            };
+            for offer in rows {
+                let Some(raw) = offer.affiliate_url.as_ref() else {
+                    continue;
+                };
+                if !network::public_https(raw)
+                    .and_then(|url| url.domain().map(str::to_owned))
+                    .is_some_and(|host| ctx.affiliate_hosts.contains(&host))
+                    || !state.seen_feed_links.insert(raw.clone())
+                {
+                    continue;
+                }
+                let campaign = office.inject_sample_offer(Some(offer.clone()));
+                office.auto_schedule.last_feed_status =
+                    format!("시트에서 {} 수집 완료", campaign.id);
+                return Ok(Some(campaign.id));
+            }
+            office.auto_schedule.last_feed_status =
+                "등록된 제휴 도메인의 새 오퍼가 없습니다".into();
+            Ok(None)
+        })
         .await
-        .map_err(|e| format!("시트 본문 읽기 실패: {}", e))?;
-
-    let mut guard = ctx.office.write().await;
-    for (idx, line) in body.lines().enumerate() {
-        let cols: Vec<&str> = line.split(',').map(|s| s.trim().trim_matches('"')).collect();
-        if cols.len() < 4 {
-            continue;
-        }
-        let title = cols[0];
-        let category = cols[1];
-        let payout_str = cols[2];
-        let url = cols[3];
-
-        if idx == 0 && (title.eq_ignore_ascii_case("title") || title.contains("상품명")) {
-            continue;
-        }
-        if title.is_empty() || url.is_empty() {
-            continue;
-        }
-        let already = guard
-            .campaigns
-            .iter()
-            .any(|c| c.tracking_url == url || c.title == title);
-        if already {
-            continue;
-        }
-
-        let payout = payout_str.parse::<u64>().unwrap_or(10000);
-        let camp = guard.inject_sample_offer(Some(InjectOfferPayload {
-            title: Some(title.to_string()),
-            category: Some(category.to_string()),
-            payout: Some(payout),
-            epc: Some((payout / 30).max(200)),
-            affiliate_url: Some(url.to_string()),
-        }));
-        guard.auto_schedule.published_today += 1;
-        guard.auto_schedule.last_run_at = Some(processor::now_hms());
-        guard.auto_schedule.last_feed_status = format!("시트에서 [{}] 자동 수집 완료", title);
-        return Ok(camp.id);
+        .map_err(|status| (status, "수집 결과를 저장할 수 없습니다"))?;
+    if let Err(message) = feed {
+        return Err((StatusCode::BAD_GATEWAY, message));
     }
-
-    guard.auto_schedule.last_feed_status = "시트에 새로운 미발행 오퍼가 없습니다.".to_string();
-    Err("새로운 미발행 오퍼 없음".to_string())
+    Ok(next)
 }
 
 async fn update_auto_schedule(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Json(payload): Json<UpdateAutoSchedulePayload>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    if let Some(en) = payload.enabled {
-        guard.auto_schedule.enabled = en;
-    }
-    if let Some(url) = payload.feed_url {
-        guard.auto_schedule.feed_url = url.trim().to_string();
-    }
-    if let Some(limit) = payload.daily_limit {
-        guard.auto_schedule.daily_limit = limit.clamp(1, 50);
-    }
-    if let Some(interval) = payload.interval_minutes {
-        guard.auto_schedule.interval_minutes = interval.clamp(1, 1440);
-    }
-    if guard.auto_schedule.enabled {
-        *ctx.last_schedule_tick.write().await = None; // 활성화 즉시 1회 실행 가능
-        let limit = guard.auto_schedule.daily_limit;
-        let interval = guard.auto_schedule.interval_minutes;
-        guard.push_log(
-            "서탐색(무인스케줄)",
-            format!("무인 자동화 ON (하루 최대 {}건 / {}분 간격)", limit, interval),
-            "success",
-        );
-    } else {
-        guard.push_log("서탐색(무인스케줄)", "무인 자동화 스케줄러가 중지되었습니다.", "warn");
-    }
-    Json(guard.auto_schedule.clone()).into_response()
+) -> Result<Json<models::AutoScheduleConfig>, (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "스케줄러 설정 권한 확인 실패"))?;
+    ctx.office
+        .update(|state| {
+            let schedule = &mut state.office.auto_schedule;
+            if let Some(value) = payload.enabled {
+                schedule.enabled = value;
+            }
+            if let Some(value) = &payload.feed_url {
+                let value = value.trim();
+                if !value.is_empty() && network::sheet_url(value).is_none() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                if schedule.feed_url != value {
+                    schedule.feed_url = value.into();
+                    schedule.last_run_at = None;
+                    schedule.fetching = false;
+                    schedule.last_feed_status = "새 Google Sheets 주소 설정됨".into();
+                }
+            }
+            if schedule.enabled && (schedule.feed_url.is_empty() || ctx.affiliate_hosts.is_empty())
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if let Some(value) = payload.daily_limit {
+                schedule.daily_limit = value.clamp(1, 50);
+            }
+            if let Some(value) = payload.interval_minutes {
+                schedule.interval_minutes = value.clamp(1, 1440);
+            }
+            Ok(Json(schedule.clone()))
+        })
+        .await
+        .map_err(|status| {
+            (
+                status,
+                if status == StatusCode::BAD_REQUEST {
+                    "Google Sheets CSV 주소와 서버의 APEX_AFFILIATE_HOSTS를 설정하세요"
+                } else {
+                    "스케줄러 설정을 저장할 수 없습니다"
+                },
+            )
+        })
 }
 
 async fn run_auto_schedule_now(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    match pull_next_offer_from_feed(&ctx).await {
-        Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "campaign_id": id }))).into_response(),
-        Err(msg) => (StatusCode::OK, Json(serde_json::json!({ "ok": false, "message": msg }))).into_response(),
-    }
+) -> Result<Json<Value>, (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "수집 권한 확인 실패"))?;
+    Ok(Json(match pull_feed(&ctx, true).await? {
+        Some(id) => json!({"ok": true, "campaign_id": id}),
+        None => json!({"ok": false, "message": "등록된 제휴 도메인의 새 오퍼가 없습니다"}),
+    }))
 }
 
 async fn inject_offer(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
-    payload: Option<Json<InjectOfferPayload>>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    let custom = payload.map(|p| p.0);
-    let camp = guard.inject_sample_offer(custom);
-    (StatusCode::CREATED, Json(camp)).into_response()
+    Json(payload): Json<Option<InjectOfferPayload>>,
+) -> Result<(StatusCode, Json<Campaign>), (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "오퍼 등록 권한 확인 실패"))?;
+    let payload = payload
+        .map(|mut offer| {
+            let url = offer
+                .affiliate_url
+                .as_deref()
+                .and_then(network::public_https)
+                .filter(|url| {
+                    url.domain()
+                        .is_some_and(|host| ctx.affiliate_hosts.contains(host))
+                });
+            let title = offer
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.chars().count() <= 120);
+            let category = offer
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.chars().count() <= 60);
+            let (Some(mut url), Some(title), Some(category), Some(_)) =
+                (url, title, category, offer.payout.filter(|v| *v > 0))
+            else {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "상품명, 카테고리, 양수 단가 및 등록된 HTTPS 제휴 링크를 입력하세요",
+                ));
+            };
+            if url.as_str().len() > 2048 {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "제휴 링크는 2048자 이하로 입력하세요",
+                ));
+            }
+            url.set_fragment(None);
+            offer.title = Some(title.into());
+            offer.category = Some(category.into());
+            offer.affiliate_url = Some(url.into());
+            Ok(offer)
+        })
+        .transpose()?;
+    ctx.office
+        .update(|state| {
+            if let Some(url) = payload
+                .as_ref()
+                .and_then(|offer| offer.affiliate_url.as_ref())
+            {
+                if !state.seen_feed_links.insert(url.clone()) {
+                    return Err(StatusCode::CONFLICT);
+                }
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(state.office.inject_sample_offer(payload.clone())),
+            ))
+        })
+        .await
+        .map_err(|status| {
+            (
+                status,
+                if status == StatusCode::CONFLICT {
+                    "이미 등록된 제휴 링크입니다"
+                } else {
+                    "오퍼 저장 실패"
+                },
+            )
+        })
+}
+
+async fn change_campaign(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    id: &str,
+    change: fn(&mut OfficeState, &str) -> bool,
+) -> Result<StatusCode, (StatusCode, &'static str)> {
+    verify_owner(ctx, headers)
+        .await
+        .map_err(|status| (status, "캠페인 변경 권한 확인 실패"))?;
+    ctx.office
+        .update(|state| {
+            if !state
+                .office
+                .campaigns
+                .iter()
+                .any(|campaign| campaign.id == id)
+            {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            if !change(&mut state.office, id) {
+                return Err(StatusCode::CONFLICT);
+            }
+            Ok(StatusCode::OK)
+        })
+        .await
+        .map_err(|status| {
+            (
+                status,
+                if status == StatusCode::CONFLICT {
+                    "현재 캠페인 상태 또는 검수 결과로는 요청을 처리할 수 없습니다"
+                } else {
+                    "캠페인 변경 실패"
+                },
+            )
+        })
 }
 
 async fn approve_campaign(
@@ -724,19 +794,7 @@ async fn approve_campaign(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let ok = {
-        let mut guard = ctx.office.write().await;
-        guard.approve_campaign(&id)
-    };
-    if ok {
-        dispatch_external_publish(&ctx, &id).await;
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+    change_campaign(&ctx, &headers, &id, OfficeState::approve_campaign).await
 }
 
 async fn fix_campaign(
@@ -744,19 +802,7 @@ async fn fix_campaign(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let ok = {
-        let mut guard = ctx.office.write().await;
-        guard.fix_and_publish_campaign(&id)
-    };
-    if ok {
-        dispatch_external_publish(&ctx, &id).await;
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+    change_campaign(&ctx, &headers, &id, OfficeState::fix_and_queue_campaign).await
 }
 
 async fn reject_campaign(
@@ -764,28 +810,50 @@ async fn reject_campaign(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    if guard.reject_campaign(&id) {
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+    change_campaign(&ctx, &headers, &id, OfficeState::reject_campaign).await
+}
+
+async fn update_delivery(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Path((id, channel)): Path<(String, String)>,
+    Json(action): Json<models::DeliveryAction>,
+) -> Result<StatusCode, (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "채널 변경 권한 확인 실패"))?;
+    ctx.office
+        .update(|state| {
+            publishing::update_delivery(state, &ctx, &id, &channel, action)?;
+            Ok(StatusCode::OK)
+        })
+        .await
+        .map_err(|status| {
+            (
+                status,
+                if status == StatusCode::CONFLICT {
+                    "현재 전송 상태 또는 채널 설정을 확인하세요"
+                } else {
+                    "전송 결과 변경 실패"
+                },
+            )
+        })
 }
 
 async fn hire_staff(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Json(payload): Json<HireStaffPayload>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    let member = guard.hire_staff(payload);
-    (StatusCode::CREATED, Json(member)).into_response()
+) -> Result<(StatusCode, Json<models::StaffMember>), StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            Ok((
+                StatusCode::CREATED,
+                Json(state.office.hire_staff(payload.clone())),
+            ))
+        })
+        .await
 }
 
 async fn update_staff(
@@ -793,23 +861,28 @@ async fn update_staff(
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(payload): Json<UpdateStaffPayload>,
-) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    if guard.update_staff_prompt(&id, payload.system_prompt) {
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+) -> Result<StatusCode, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            state
+                .office
+                .update_staff_prompt(&id, payload.system_prompt.clone())
+                .then_some(StatusCode::OK)
+                .ok_or(StatusCode::NOT_FOUND)
+        })
+        .await
 }
 
-async fn clear_logs(State(ctx): State<AppContext>, headers: HeaderMap) -> impl IntoResponse {
-    if let Err(code) = verify_owner(&ctx, &headers).await {
-        return code.into_response();
-    }
-    let mut guard = ctx.office.write().await;
-    guard.logs.clear();
-    StatusCode::NO_CONTENT.into_response()
+async fn clear_logs(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<StatusCode, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            state.office.logs.clear();
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
 }
