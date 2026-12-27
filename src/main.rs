@@ -113,6 +113,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .route("/api/gemini-config", post(update_gemini_config))
         .route("/api/coupang-config", post(update_coupang_config))
         .route("/api/coupang-pull", post(pull_coupang_now))
+        .route("/api/autopilot", post(toggle_autopilot))
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -148,6 +149,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 async fn background(ctx: AppContext) {
     let refresh_period = Duration::from_secs(20);
     let mut next_refresh = Instant::now() + refresh_period;
+    let mut next_autopilot = Instant::now();
     loop {
         if Instant::now() >= next_refresh {
             if let Err(error) = ctx.office.refresh().await {
@@ -167,6 +169,10 @@ async fn background(ctx: AppContext) {
         {
             publishing::dispatch_next(&ctx).await;
             let _ = pull_feed(&ctx, false).await;
+            if Instant::now() >= next_autopilot {
+                autopilot_cycle(&ctx).await;
+                next_autopilot = Instant::now() + Duration::from_secs(60);
+            }
             tokio::time::sleep(Duration::from_millis(speed.max(250))).await;
         } else {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1381,6 +1387,99 @@ async fn pull_coupang_now(
         Ok(id) => Ok(Json(json!({ "ok": true, "campaign_id": id }))),
         Err(msg) => Ok(Json(json!({ "ok": false, "message": msg }))),
     }
+}
+
+async fn autopilot_cycle(ctx: &AppContext) {
+    let (should_trends, should_coupang) = ctx
+        .office
+        .read(|state| {
+            let o = &state.office;
+            let need_trends = o.running && o.auto_schedule.enabled && o.trending_keywords.is_empty();
+            let (sent, held) = publishing::daily_usage(o, Utc::now());
+            let has_active = o.campaigns.iter().any(|c| {
+                !c.is_demo
+                    && matches!(
+                        c.status,
+                        CampaignStatus::InProgress
+                            | CampaignStatus::ReadyToPublish
+                            | CampaignStatus::PendingQa
+                    )
+            });
+            let need_coupang = o.running
+                && o.auto_schedule.enabled
+                && o.coupang_config.enabled
+                && o.coupang_config.keys_set
+                && !has_active
+                && (sent + held < o.auto_schedule.daily_limit);
+            (need_trends, need_coupang)
+        })
+        .await;
+
+    if should_trends {
+        let mut collected: Vec<String> = Vec::new();
+        for geo in ["US", "KR"] {
+            let url = format!("https://trends.google.com/trending/rss?geo={geo}");
+            if let Ok(resp) = ctx.http.get(&url).send().await {
+                if let Ok(xml) = resp.text().await {
+                    for item in xml.split("<item>").skip(1).take(5) {
+                        if let Some(start) = item.find("<title>") {
+                            if let Some(end) = item[start + 7..].find("</title>") {
+                                let kw = item[start + 7..start + 7 + end]
+                                    .trim()
+                                    .trim_start_matches("<![CDATA[")
+                                    .trim_end_matches("]]>")
+                                    .trim()
+                                    .to_string();
+                                if !kw.is_empty() {
+                                    collected.push(format!("[{geo}] {kw}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !collected.is_empty() {
+            let _ = ctx
+                .office
+                .update(|state| {
+                    state.office.trending_keywords = collected.clone();
+                    Ok(())
+                })
+                .await;
+        }
+    }
+
+    if should_coupang {
+        let _ = pull_coupang_offer(ctx).await;
+    }
+}
+
+async fn toggle_autopilot(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<OfficeState>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            let next = !state.office.auto_schedule.enabled;
+            state.office.auto_schedule.enabled = next;
+            if next {
+                state.office.running = true;
+                state.office.manual_qa = false;
+            }
+            state.office.push_log(
+                "한대표(CEO)",
+                if next {
+                    "⚡ 완전 무인 자동화 모드 ON! (자동 수집 → AI 카피 → 검수 → 실발행)"
+                } else {
+                    "⏸ 완전 무인 자동화 모드 OFF"
+                },
+                if next { "success" } else { "warn" },
+            );
+            Ok(Json(state.office.clone()))
+        })
+        .await
 }
 
 #[cfg(test)]

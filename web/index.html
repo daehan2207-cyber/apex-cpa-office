@@ -110,7 +110,8 @@
 
       <div class="row" style="gap:8px;">
         <span id="user-email-badge" class="tag"></span>
-        <button id="btn-toggle" class="primary">⏸ 일시정지</button>
+        <button id="btn-autopilot" class="primary">⚡ 완전 무인 모드: OFF</button>
+        <button id="btn-toggle">⏸ 일시정지</button>
         <button id="btn-inject">+ 새 CPA 오퍼 투입</button>
         <button id="btn-open-hire">+ AI 직원 채용</button>
         <label class="muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
@@ -611,6 +612,12 @@
       }
       document.getElementById('chk-manual').checked = appState.manual_qa;
       const schedule = appState.auto_schedule;
+      const apBtn = document.getElementById('btn-autopilot');
+      if (apBtn) {
+        apBtn.textContent = schedule.enabled ? '⚡ 완전 무인 모드: ON' : '⚡ 완전 무인 모드: OFF';
+        apBtn.style.background = schedule.enabled ? 'var(--success)' : 'var(--primary)';
+        apBtn.style.borderColor = schedule.enabled ? 'var(--success)' : 'var(--primary)';
+      }
       document.getElementById('auto-status-msg').textContent =
         `${schedule.last_feed_status} · 오늘 전송 성공 ${schedule.published_today}/${schedule.daily_limit}건`;
 
@@ -929,6 +936,7 @@
       renderQa();
     }));
 
+    document.getElementById('btn-autopilot').addEventListener('click', async () => { await apiFetch('/api/autopilot', { method: 'POST' }); await fetchState(); });
     document.getElementById('btn-toggle').addEventListener('click', async () => { await apiFetch('/api/engine/toggle', { method: 'POST' }); await fetchState(); });
     const offerModal = document.getElementById('offer-modal');
     document.getElementById('btn-inject').addEventListener('click', () => offerModal.classList.remove('hidden'));
