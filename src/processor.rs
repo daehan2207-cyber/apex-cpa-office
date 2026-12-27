@@ -192,6 +192,74 @@ pub fn create_default_staff() -> Vec<StaffMember> {
             ],
             system_prompt: "실시간 Postback 전환 데이터를 수집해 채널별 EPC를 계산하고, 전환이 우수한 오퍼를 사장실에 보고해 추가 확산을 요청한다.".to_string(),
         },
+        StaffMember {
+            id: "shorts".to_string(),
+            is_ceo: false,
+            name: "나쇼츠".to_string(),
+            avatar: "🎬".to_string(),
+            role: "숏폼 디렉터 (Shorts · Reels · TikTok)".to_string(),
+            stage: 2,
+            status: "숏폼 훅 최적화 대기".to_string(),
+            tasks_done: 0,
+            efficiency: 96,
+            skills: vec![
+                "3초 후킹 설계".to_string(),
+                "유튜브/릴스/틱톡 포맷".to_string(),
+                "해시태그·고정댓글 CTA".to_string(),
+            ],
+            system_prompt: "초반 3초 이탈을 막는 강력한 훅과 리듬감 있는 15초 자막을 설계하고, 유튜브 쇼츠·릴스·틱톡 알고리즘에 맞춘 해시태그와 고정댓글 CTA를 생성한다.".to_string(),
+        },
+        StaffMember {
+            id: "global".to_string(),
+            is_ceo: false,
+            name: "오글로벌".to_string(),
+            avatar: "🌐".to_string(),
+            role: "글로벌 로컬라이저 (US · JP · EU)".to_string(),
+            stage: 1,
+            status: "글로벌 현지화 대기".to_string(),
+            tasks_done: 0,
+            efficiency: 97,
+            skills: vec![
+                "네이티브 영문 카피".to_string(),
+                "글로벌 트렌드 매칭".to_string(),
+                "FTC/GDPR 규정 준수".to_string(),
+            ],
+            system_prompt: "미국·일본·유럽 등 글로벌 타겟 시장의 문화와 언어에 맞춰 네이티브 수준의 카피로 현지화하고, 각국 제휴 공시(FTC Disclosure) 규정을 반영한다.".to_string(),
+        },
+        StaffMember {
+            id: "seo".to_string(),
+            is_ceo: false,
+            name: "이블로그".to_string(),
+            avatar: "📝".to_string(),
+            role: "SEO & AdSense 아키텍트".to_string(),
+            stage: 1,
+            status: "검색 키워드 분석 대기".to_string(),
+            tasks_done: 0,
+            efficiency: 95,
+            skills: vec![
+                "롱테일 키워드".to_string(),
+                "HTML 비교표 생성".to_string(),
+                "체류시간 Q&A 구조".to_string(),
+            ],
+            system_prompt: "구글·네이버 검색 상위 노출을 목표로 롱테일 키워드를 배치하고, 방문자의 체류시간과 클릭률을 높이는 비교표 및 Q&A 구조를 작성한다.".to_string(),
+        },
+        StaffMember {
+            id: "retention".to_string(),
+            is_ceo: false,
+            name: "백리텐션".to_string(),
+            avatar: "💎".to_string(),
+            role: "단골 & 리타겟팅 매니저".to_string(),
+            stage: 5,
+            status: "구독자 리텐션 대기".to_string(),
+            tasks_done: 0,
+            efficiency: 94,
+            skills: vec![
+                "텔레그램 채널 유입".to_string(),
+                "2차 고단가 오퍼 연결".to_string(),
+                "이탈 방지 큐레이션".to_string(),
+            ],
+            system_prompt: "일회성 클릭 유저를 텔레그램 채널·뉴스레터 단골 구독자로 전환시키고, 고단가 후속 오퍼를 적시에 추천해 LTV(고객 생애 가치)를 극대화한다.".to_string(),
+        },
     ]
 }
 
@@ -730,7 +798,7 @@ mod tests {
         assert!(staff
             .iter()
             .any(|s| s.id == "qa" && s.role.contains("검수")));
-        assert_eq!(staff.len(), 7);
+        assert_eq!(staff.len(), 11);
     }
 
     #[test]
