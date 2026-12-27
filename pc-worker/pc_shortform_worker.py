@@ -233,14 +233,73 @@ def find_font_path() -> str | None:
     return None
 
 
-def generate_motion_backdrop(out_png: pathlib.Path) -> bool:
-    """Ken Burns 카메라 줌/팬용 고해상도(1440x2560) 입체 배경 생성"""
+def resolve_product_image(bundle: dict, out_img: pathlib.Path) -> bool:
+    """번들의 image_path / image_url / 랜딩페이지 og:image에서 실제 제품 사진 확보"""
+    from PIL import Image
+
+    local_path = str(bundle.get("image_path") or "").strip()
+    if local_path and pathlib.Path(local_path).exists():
+        try:
+            with Image.open(local_path) as im:
+                im.convert("RGB").save(out_img, format="JPEG", quality=92)
+            return True
+        except Exception:
+            pass
+
+    candidates = []
+    img_url = str(bundle.get("image_url") or "").strip()
+    if img_url.startswith(("http://", "https://")):
+        candidates.append(img_url)
+
+    tracking_url = str(bundle.get("tracking_url") or "").strip()
+    if tracking_url.startswith(("http://", "https://")) and "apex-cpa.kr" not in tracking_url:
+        try:
+            req = urllib.request.Request(tracking_url, headers={"User-Agent": "Mozilla/5.0"})
+            html = urllib.request.urlopen(req, timeout=6).read(250_000).decode("utf-8", "ignore")
+            for pat in [
+                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+            ]:
+                m = re.search(pat, html, re.IGNORECASE)
+                if m and m.group(1).startswith(("http://", "https://")):
+                    candidates.append(m.group(1))
+                    break
+        except Exception:
+            pass
+
+    for url in candidates:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            raw = urllib.request.urlopen(req, timeout=10).read(8_000_000)
+            tmp = out_img.with_suffix(".dl")
+            tmp.write_bytes(raw)
+            with Image.open(tmp) as im:
+                im.convert("RGB").save(out_img, format="JPEG", quality=92)
+            tmp.unlink(missing_ok=True)
+            print(f"[제품 이미지 확보] {url[:80]}")
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def generate_motion_backdrop(out_png: pathlib.Path, product_img: pathlib.Path | None = None) -> bool:
+    """Ken Burns 카메라 줌/팬용 고해상도(1440x2560) 입체 배경 생성 (제품 이미지가 있으면 블러 배경 활용)"""
     try:
-        from PIL import Image, ImageDraw
+        from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
     except ImportError:
         return False
 
     W, H = 1440, 2560
+    if product_img and product_img.exists():
+        with Image.open(product_img) as src:
+            bg = ImageOps.fit(src.convert("RGB"), (W, H), method=Image.Resampling.LANCZOS)
+            bg = bg.filter(ImageFilter.GaussianBlur(radius=42))
+            bg = ImageEnhance.Brightness(bg).enhance(0.32)
+            bg.save(out_png)
+            return True
+
     img = Image.new("RGB", (W, H), "#070b14")
     draw = ImageDraw.Draw(img)
 
@@ -251,7 +310,6 @@ def generate_motion_backdrop(out_png: pathlib.Path) -> bool:
         b = int(26 + 52 * (1 - abs(t - 0.3)))
         draw.line([(0, y), (W, y)], fill=(r, g, b))
 
-    # 다층 글로우 오브 & 테크 그리드 라인
     draw.ellipse([780, -180, 1620, 660], fill="#172554")
     draw.ellipse([-260, 720, 520, 1500], fill="#0f2942")
     draw.ellipse([540, 1650, 1500, 2610], fill="#064e3b")
@@ -271,8 +329,9 @@ def generate_scene_overlays(
     category: str,
     payout: int,
     is_korean: bool,
+    has_product: bool = False,
 ) -> list[pathlib.Path]:
-    """3단계 타임라인 투명 RGBA HUD 오버레이 생성 (Scene 1: 훅 / Scene 2: 비교카드 / Scene 3: CTA)"""
+    """제품 중심 미니멀 텍스트 3단계 투명 RGBA HUD 오버레이 생성"""
     from PIL import Image, ImageDraw, ImageFont
 
     W, H = 1080, 1920
@@ -283,28 +342,32 @@ def generate_scene_overlays(
             return ImageFont.truetype(font_path, sz)
         return ImageFont.load_default()
 
-    f_badge = load_font(32)
-    f_title = load_font(64)
-    f_title_sm = load_font(48)
-    f_sub = load_font(36)
-    f_card_h = load_font(40)
+    f_badge = load_font(30)
+    f_title = load_font(56 if has_product else 64)
+    f_title_sm = load_font(46)
+    f_sub = load_font(34)
     f_card_b = load_font(32)
     f_cta = load_font(38)
 
-    wrapped_big = textwrap.wrap(title, width=14 if is_korean else 22)[:3]
-    wrapped_sm = textwrap.wrap(title, width=18 if is_korean else 28)[:2]
-    badge_text = f"HOT | {category} · 실시간 추천" if is_korean else f"HOT | {category} · Top Pick"
+    wrapped_big = textwrap.wrap(title, width=16 if is_korean else 24)[:2]
+    badge_text = f"HOT | {category} · 특가 비교" if is_korean else f"HOT | {category} · Top Pick"
 
-    def draw_header(draw: ImageDraw.ImageDraw, compact: bool):
-        draw.rounded_rectangle([80, 150, 580, 222], radius=36, fill=(37, 99, 235, 240))
-        draw.text((330, 186), badge_text, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
-        lines = wrapped_sm if compact else wrapped_big
-        font = f_title_sm if compact else f_title
-        step = 66 if compact else 88
-        yc = 275 if compact else 290
-        for line in lines:
-            draw.text((84, yc), line, font=font, fill=(248, 250, 252, 255))
-            yc += step
+    def draw_header(draw: ImageDraw.ImageDraw):
+        draw.rounded_rectangle([80, 120, 540, 186], radius=33, fill=(37, 99, 235, 240))
+        draw.text((310, 153), badge_text, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
+        yc = 220
+        for line in wrapped_big:
+            draw.text((84, yc), line, font=f_title, fill=(255, 255, 255, 255))
+            yc += 72
+
+    def draw_product_frame(draw: ImageDraw.ImageDraw):
+        if has_product:
+            # 중앙 상단 920x660 제품 사진 프레임 테두리 (영상은 FFmpeg가 아래 레이어에 줌인 합성)
+            draw.rounded_rectangle([76, 336, 1004, 1004], radius=34, outline=(255, 255, 255, 90), width=4)
+            # 우측 하단 플로팅 혜택 배지
+            price_tag = f"혜택 기준 ₩{payout:,}" if is_korean else f"Value ₩{payout:,}"
+            draw.rounded_rectangle([670, 922, 980, 984], radius=22, fill=(16, 185, 129, 242))
+            draw.text((825, 953), price_tag, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
 
     def draw_bottom_cta(draw: ImageDraw.ImageDraw, highlight: bool):
         fill = (16, 185, 129, 245) if highlight else (29, 78, 216, 235)
@@ -313,57 +376,46 @@ def generate_scene_overlays(
         draw.rounded_rectangle([85, 1620, 995, 1730], radius=30, fill=fill, outline=outline, width=4 if highlight else 2)
         draw.text((540, 1675), cta, font=f_cta, fill=(255, 255, 255, 255), anchor="mm")
 
-    # Scene 1 (0~4.5초): 강력한 훅 + 혜택 임팩트 카드
+    # Scene 1 (0~4.5초): 제품 사진 + 짧은 후킹 배지 1줄
     s1 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d1 = ImageDraw.Draw(s1)
-    draw_header(d1, compact=False)
-    d1.rounded_rectangle([80, 600, 1000, 960], radius=36, fill=(15, 23, 42, 220), outline=(59, 130, 246, 230), width=3)
-    d1.rounded_rectangle([120, 640, 470, 698], radius=16, fill=(239, 68, 68, 245))
-    d1.text((295, 669), "15초 핵심 팩트체크" if is_korean else "15s Fact Check", font=f_card_b, fill=(255, 255, 255, 255), anchor="mm")
-    hook_main = "그냥 결제하면 손해 보는 이유" if is_korean else "Why comparing first saves more"
-    hook_sub = f"기준 혜택 ₩{payout:,} · 실시간 조건 비교" if is_korean else f"Estimated Value ₩{payout:,}"
-    d1.text((124, 745), hook_main, font=f_title_sm, fill=(255, 255, 255, 255))
-    d1.text((124, 835), hook_sub, font=f_sub, fill=(52, 211, 153, 255))
+    draw_header(d1)
+    draw_product_frame(d1)
+    hook_y = 1020 if has_product else 640
+    d1.rounded_rectangle([80, hook_y, 1000, hook_y + 92], radius=24, fill=(220, 38, 38, 235))
+    d1.text(
+        (540, hook_y + 46),
+        "아직도 비교 안 하고 정가 결제하세요?" if is_korean else "Still paying full price without checking?",
+        font=f_sub,
+        fill=(255, 255, 255, 255),
+        anchor="mm",
+    )
     draw_bottom_cta(d1, highlight=False)
     p1 = out_dir / f"{cid}_scene1.png"
     s1.save(p1)
 
-    # Scene 2 (4.5~10.5초): 3단 비교 체크포인트 카드
+    # Scene 2 (4.5~10.5초): 제품 사진 + 2칸 핵심 비교 스트립
     s2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d2 = ImageDraw.Draw(s2)
-    draw_header(d2, compact=True)
-    rows = (
-        [
-            ("01", "핵심 혜택 & 할인 조건 10초 요약", (59, 130, 246, 245)),
-            ("02", "실시간 최저가·사은품 비교 완료", (16, 185, 129, 245)),
-            ("03", f"제휴 전용 혜택 · 기준 ₩{payout:,}", (245, 158, 11, 245)),
-        ]
-        if is_korean
-        else [
-            ("01", "Key benefits summarized in 10s", (59, 130, 246, 245)),
-            ("02", "Real-time side-by-side comparison", (16, 185, 129, 245)),
-            ("03", "Verified official affiliate link", (245, 158, 11, 245)),
-        ]
-    )
-    ry = 480
-    for num, label, accent in rows:
-        d2.rounded_rectangle([80, ry, 1000, ry + 145], radius=26, fill=(17, 25, 40, 228), outline=(51, 65, 85, 220), width=2)
-        d2.rounded_rectangle([110, ry + 36, 195, ry + 109], radius=18, fill=accent)
-        d2.text((152, ry + 72), num, font=f_card_b, fill=(255, 255, 255, 255), anchor="mm")
-        d2.text((225, ry + 48), label, font=f_card_h, fill=(241, 245, 249, 255))
-        ry += 172
+    draw_header(d2)
+    draw_product_frame(d2)
+    strip_y = 1020 if has_product else 640
+    d2.rounded_rectangle([80, strip_y, 525, strip_y + 92], radius=24, fill=(15, 23, 42, 232), outline=(59, 130, 246, 220), width=2)
+    d2.text((302, strip_y + 46), "01 실시간 최저가 비교" if is_korean else "01 Best Price Check", font=f_card_b, fill=(241, 245, 249, 255), anchor="mm")
+    d2.rounded_rectangle([555, strip_y, 1000, strip_y + 92], radius=24, fill=(15, 23, 42, 232), outline=(16, 185, 129, 220), width=2)
+    d2.text((777, strip_y + 46), "02 추가 혜택·사은품" if is_korean else "02 Bonus & Perks", font=f_card_b, fill=(52, 211, 153, 255), anchor="mm")
     draw_bottom_cta(d2, highlight=False)
     p2 = out_dir / f"{cid}_scene2.png"
     s2.save(p2)
 
-    # Scene 3 (10.5초~끝): 고대비 CTA 스포트라이트
+    # Scene 3 (10.5초~끝): 제품 사진 + 강력한 CTA 배너
     s3 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d3 = ImageDraw.Draw(s3)
-    draw_header(d3, compact=True)
-    d3.rounded_rectangle([80, 520, 1000, 960], radius=36, fill=(6, 78, 59, 220), outline=(52, 211, 153, 245), width=4)
-    d3.text((540, 620), "지금 바로 확인하세요" if is_korean else "Claim Your Offer Now", font=f_title, fill=(255, 255, 255, 255), anchor="mm")
-    d3.text((540, 730), "아래 고정댓글 공식 링크 클릭" if is_korean else "Tap the pinned comment link below", font=f_sub, fill=(167, 243, 208, 255), anchor="mm")
-    d3.text((540, 845), "▼  ▼  ▼", font=f_title_sm, fill=(255, 255, 255, 255), anchor="mm")
+    draw_header(d3)
+    draw_product_frame(d3)
+    cta_y = 1020 if has_product else 640
+    d3.rounded_rectangle([80, cta_y, 1000, cta_y + 92], radius=24, fill=(6, 95, 70, 240), outline=(52, 211, 153, 255), width=3)
+    d3.text((540, cta_y + 46), "지금 아래 고정댓글에서 특가 확인 ▼" if is_korean else "Tap pinned comment link below ▼", font=f_sub, fill=(255, 255, 255, 255), anchor="mm")
     draw_bottom_cta(d3, highlight=True)
     p3 = out_dir / f"{cid}_scene3.png"
     s3.save(p3)
@@ -431,18 +483,21 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     mp3_path = OUTPUT_DIR / f"{cid}_voice.mp3"
     has_tts = generate_tts_mp3(script, mp3_path, is_korean)
 
+    product_img = OUTPUT_DIR / f"{cid}_product.jpg"
+    has_product = resolve_product_image(bundle, product_img)
+
     wan_broll = OUTPUT_DIR / f"{cid}_wan22_broll.mp4"
     has_wan = generate_comfyui_wan_broll(title, category, wan_broll)
 
     backdrop_png = OUTPUT_DIR / f"{cid}_backdrop.png"
-    has_backdrop = False if has_wan else generate_motion_backdrop(backdrop_png)
+    has_backdrop = False if has_wan else generate_motion_backdrop(backdrop_png, product_img if has_product else None)
 
-    scenes = generate_scene_overlays(OUTPUT_DIR, cid, title, category, payout, is_korean)
+    scenes = generate_scene_overlays(OUTPUT_DIR, cid, title, category, payout, is_korean, has_product=has_product)
 
     mp4_path = OUTPUT_DIR / f"{cid}_shorts.mp4"
     srt_escaped = escape_subtitles_filter(srt_path)
     vcodec = "h264_nvenc" if has_nvenc_gpu() else "libx264"
-    print(f"[FFmpeg 인코더] {vcodec} ({'RTX GPU 가속' if vcodec == 'h264_nvenc' else 'CPU'})")
+    print(f"[FFmpeg 인코더] {vcodec} ({'RTX GPU 가속' if vcodec == 'h264_nvenc' else 'CPU'}) | 제품사진: {has_product}")
 
     inputs = []
     if has_wan:
@@ -451,8 +506,8 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     elif has_backdrop:
         inputs.extend(["-i", str(backdrop_png)])
         bg_chain = (
-            "[0:v]zoompan=z='min(zoom+0.0005,1.22)':"
-            "x='iw/2-(iw/zoom/2)+sin(on/45)*35':y='ih/2-(ih/zoom/2)+cos(on/55)*25':"
+            "[0:v]zoompan=z='min(zoom+0.0005,1.18)':"
+            "x='iw/2-(iw/zoom/2)+sin(on/45)*30':y='ih/2-(ih/zoom/2)+cos(on/55)*20':"
             "d=540:s=1080x1920:fps=30[bg];"
         )
     else:
@@ -462,20 +517,33 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     for sc in scenes:
         inputs.extend(["-loop", "1", "-t", "18", "-i", str(sc)])
 
+    if has_product and not has_wan:
+        # 4번 입력: 실제 제품 사진 920x660 부드러운 줌인(Ken Burns)
+        inputs.extend(["-i", str(product_img)])
+        prod_chain = (
+            "[4:v]scale=1380:990:force_original_aspect_ratio=increase,crop=1380:990,"
+            "zoompan=z='min(zoom+0.00045,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=540:s=920x660:fps=30[prod];"
+            "[bg][prod]overlay=80:340[base];"
+        )
+        audio_idx = 5
+    else:
+        prod_chain = "[bg]copy[base];"
+        audio_idx = 4
+
     if has_tts:
         inputs.extend(["-i", str(mp3_path)])
     else:
         inputs.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"])
 
-    # 3단계 씬 전환 오버레이 + 상단 진행바 + 하단 펄스바 + 고대비 자막
     filter_complex = (
         f"{bg_chain}"
-        f"[bg][1:v]overlay=0:0:enable='lt(t,4.5)'[v1];"
+        f"{prod_chain}"
+        f"[base][1:v]overlay=0:0:enable='lt(t,4.5)'[v1];"
         f"[v1][2:v]overlay=0:0:enable='between(t,4.5,10.5)'[v2];"
         f"[v2][3:v]overlay=0:0:enable='gte(t,10.5)'[v3];"
         f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=14:color=#10b981@0.95:t=fill,"
         f"drawbox=x=90:y=1585:w='900*(0.35+0.65*abs(sin(t*2.4)))':h=6:color=#38bdf8@0.85:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=18,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=72'[vout]"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=16,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=56'[vout]"
     )
 
     duration_flags = ["-shortest"] if has_tts else ["-t", "15"]
@@ -488,7 +556,7 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
         "-map",
         "[vout]",
         "-map",
-        "4:a",
+        f"{audio_idx}:a",
         "-c:v",
         vcodec,
         "-pix_fmt",

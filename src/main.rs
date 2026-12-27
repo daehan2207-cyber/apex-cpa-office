@@ -334,6 +334,7 @@ fn bundle(campaign: &Campaign) -> Value {
         "shortform_script": campaign.media.shortform_script,
         "srt_subtitles": campaign.media.srt_subtitles,
         "card_svg": processor::render_card_svg(campaign),
+        "image_url": campaign.image_url,
     })
 }
 
@@ -1466,6 +1467,10 @@ async fn pull_coupang_offer(ctx: &AppContext) -> Result<String, String> {
                     payout: Some(payout),
                     epc: Some((payout / 20).max(200)),
                     affiliate_url: Some(link.to_string()),
+                    image_url: item["productImage"]
+                        .as_str()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
                 }));
                 state.office.coupang_config.fetched_count += 1;
                 state.office.push_log(

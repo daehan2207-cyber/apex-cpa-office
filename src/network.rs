@@ -149,6 +149,7 @@ fn parse_offers(csv: &[u8]) -> Result<Vec<InjectOfferPayload>, &'static str> {
             payout: Some(payout),
             affiliate_url: Some(link.into()),
             epc: None,
+            image_url: None,
         });
     }
     Ok(offers)

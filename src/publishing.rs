@@ -705,6 +705,7 @@ mod tests {
             payout: Some(1000),
             epc: None,
             affiliate_url: Some(format!("https://example.com/{name}")),
+            image_url: None,
         }));
         for _ in 0..4 {
             office.tick();

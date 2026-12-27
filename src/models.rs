@@ -124,6 +124,8 @@ pub struct Campaign {
     pub real_clicks: u64,
     #[serde(default)]
     pub real_conversions: u64,
+    #[serde(default)]
+    pub image_url: Option<String>,
     pub created_at: String,
     pub published_at: Option<String>,
 }
@@ -246,6 +248,8 @@ pub struct InjectOfferPayload {
     pub payout: Option<u64>,
     pub epc: Option<u64>,
     pub affiliate_url: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

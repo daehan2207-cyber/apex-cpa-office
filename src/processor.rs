@@ -495,6 +495,11 @@ impl OfficeState {
             trend_keyword,
             real_clicks: 0,
             real_conversions: 0,
+            image_url: custom
+                .as_ref()
+                .and_then(|c| c.image_url.clone())
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty()),
             created_at: Utc::now().to_rfc3339(),
             published_at: None,
         };
