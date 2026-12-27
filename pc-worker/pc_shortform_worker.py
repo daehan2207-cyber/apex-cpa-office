@@ -499,6 +499,208 @@ def escape_subtitles_filter(path: pathlib.Path) -> str:
     return s
 
 
+def get_audio_duration(audio_path: pathlib.Path, default: float = 15.0) -> float:
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        val = float(res.stdout.strip())
+        return max(4.0, min(60.0, val))
+    except Exception:
+        return default
+
+
+def fmt_srt_time(sec: float) -> str:
+    ms = int(round(max(0.0, sec) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def build_rhythmic_srt(script: str, duration_sec: float, out_srt: pathlib.Path) -> None:
+    """대본을 1초~1.5초 단위의 짧은 2~4단어 리듬 자막으로 분할"""
+    raw = re.sub(r"\s+", " ", script).strip()
+    words = raw.split(" ") if raw else ["지금", "확인하세요"]
+    chunks = []
+    buf = []
+    for w in words:
+        buf.append(w)
+        if len(" ".join(buf)) >= 11 or w.endswith(("!", "?", ".", ",", "~")):
+            chunks.append(" ".join(buf))
+            buf = []
+    if buf:
+        chunks.append(" ".join(buf))
+    if not chunks:
+        chunks = [raw or "지금 확인하세요"]
+
+    weights = [max(4, len(c)) for c in chunks]
+    total_w = sum(weights)
+    t = 0.0
+    lines = []
+    for idx, (chunk, w) in enumerate(zip(chunks, weights), start=1):
+        span = max(0.75, (w / total_w) * duration_sec)
+        end_t = duration_sec if idx == len(chunks) else min(duration_sec, t + span)
+        lines.append(f"{idx}\n{fmt_srt_time(t)} --> {fmt_srt_time(end_t)}\n{chunk}\n")
+        t = end_t
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+
+
+def fetch_pexels_broll_clips(
+    query: str, out_dir: pathlib.Path, cid: str, max_clips: int = 2
+) -> list[pathlib.Path]:
+    """PEXELS_API_KEY가 있으면 무료 HD 세로 실사 영상 클립 자동 다운로드"""
+    api_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    if not api_key:
+        return []
+    import urllib.parse
+
+    clips: list[pathlib.Path] = []
+    try:
+        q = urllib.parse.quote(query)
+        req = urllib.request.Request(
+            f"https://api.pexels.com/videos/search?query={q}&orientation=portrait&size=medium&per_page={max_clips}",
+            headers={"Authorization": api_key, "User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for i, vid in enumerate(data.get("videos", [])[:max_clips]):
+            files = sorted(
+                vid.get("video_files", []),
+                key=lambda f: abs((f.get("width") or 0) - 1080),
+            )
+            if not files:
+                continue
+            url = files[0].get("link")
+            if not url:
+                continue
+            dst = out_dir / f"{cid}_pexels_{i}.mp4"
+            req_v = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            dst.write_bytes(urllib.request.urlopen(req_v, timeout=20).read(25_000_000))
+            clips.append(dst)
+        if clips:
+            print(f"[Pexels 무료 실사] {len(clips)}개 HD 세로 클립 확보")
+    except Exception as exc:
+        print(f"[Pexels 건너뜀] {exc}")
+    return clips
+
+
+def resolve_broll_images(bundle: dict, out_dir: pathlib.Path, cid: str) -> list[pathlib.Path]:
+    """번들의 broll_paths / broll_urls에서 추가 실사/라이프스타일 이미지 확보"""
+    from PIL import Image
+
+    imgs: list[pathlib.Path] = []
+    for i, p in enumerate(bundle.get("broll_paths") or []):
+        src = pathlib.Path(str(p))
+        if src.exists():
+            dst = out_dir / f"{cid}_broll_{i}.jpg"
+            try:
+                with Image.open(src) as im:
+                    im.convert("RGB").save(dst, format="JPEG", quality=92)
+                imgs.append(dst)
+            except Exception:
+                pass
+    for i, u in enumerate(bundle.get("broll_urls") or []):
+        url = str(u).strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        dst = out_dir / f"{cid}_broll_u_{i}.jpg"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            tmp = dst.with_suffix(".dl")
+            tmp.write_bytes(urllib.request.urlopen(req, timeout=10).read(8_000_000))
+            with Image.open(tmp) as im:
+                im.convert("RGB").save(dst, format="JPEG", quality=92)
+            tmp.unlink(missing_ok=True)
+            imgs.append(dst)
+        except Exception:
+            pass
+    return imgs
+
+
+def generate_bgm_and_sfx_wav(
+    out_wav: pathlib.Path, duration_sec: float, cut_times: list[float]
+) -> bool:
+    """트렌디한 114 BPM 로파이/커머스 신스 비트 + 장면 전환 효과음(Whoosh/Pop) 자동 생성"""
+    import math
+    import random
+    import struct
+    import wave
+
+    sr = 24000
+    n_samples = int(duration_sec * sr)
+    bpm = 114.0
+    beat_sec = 60.0 / bpm
+    # Cmaj9 -> Am9 -> Fmaj9 -> G6 따뜻한 코드 진행
+    chords = [
+        [261.63, 329.63, 392.00, 493.88],
+        [220.00, 261.63, 329.63, 392.00],
+        [174.61, 220.00, 261.63, 329.63],
+        [196.00, 246.94, 293.66, 329.63],
+    ]
+    rng = random.Random(42)
+    buf = [0.0] * n_samples
+
+    # 1. 따뜻한 신스 패드 + 펀치 킥 + 소프트 하이햇
+    for i in range(n_samples):
+        t = i / sr
+        beat_idx = int(t / beat_sec)
+        beat_pos = (t % beat_sec) / beat_sec
+        bar_idx = (beat_idx // 4) % len(chords)
+        chord = chords[bar_idx]
+
+        # 패드 (부드러운 4화음 + 바 엔벨로프)
+        bar_pos = ((t % (beat_sec * 4)) / (beat_sec * 4))
+        pad_env = math.sin(math.pi * min(1.0, bar_pos * 1.15)) ** 0.5
+        pad = sum(math.sin(2.0 * math.pi * f * t) for f in chord) * 0.045 * pad_env
+
+        # 킥 (1박, 3박)
+        kick = 0.0
+        if beat_idx % 2 == 0 and beat_pos < 0.22:
+            k_env = math.exp(-beat_pos * 22.0)
+            k_freq = 110.0 * math.exp(-beat_pos * 14.0) + 46.0
+            kick = math.sin(2.0 * math.pi * k_freq * (beat_pos * beat_sec)) * 0.26 * k_env
+
+        # 소프트 하이햇 (반박)
+        hat = 0.0
+        half_pos = (t % (beat_sec * 0.5)) / (beat_sec * 0.5)
+        if half_pos < 0.07:
+            hat = (rng.random() * 2.0 - 1.0) * 0.035 * math.exp(-half_pos * 45.0)
+
+        buf[i] = pad + kick + hat
+
+    # 2. 장면 전환 효과음 (Whoosh + Pop)
+    for ct in cut_times:
+        start_i = max(0, int((ct - 0.12) * sr))
+        end_i = min(n_samples, int((ct + 0.20) * sr))
+        for i in range(start_i, end_i):
+            dt = (i / sr) - ct
+            env = math.exp(-abs(dt) * 18.0)
+            whoosh = (rng.random() * 2.0 - 1.0) * 0.10 * env
+            pop = math.sin(2.0 * math.pi * (420.0 + dt * 900.0) * dt) * 0.08 * env if dt >= 0 else 0.0
+            buf[i] += whoosh + pop
+
+    # 페이드아웃 & WAV 저장
+    fade_samples = min(n_samples, int(0.6 * sr))
+    for k in range(fade_samples):
+        buf[n_samples - 1 - k] *= k / fade_samples
+
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for s in buf:
+            clamped = max(-0.95, min(0.95, s))
+            frames.extend(struct.pack("<h", int(clamped * 32767)))
+        wf.writeframes(bytes(frames))
+    return out_wav.exists()
+
+
 def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     cid = safe_campaign_id(str(bundle.get("campaign_id", "CP-000")))
@@ -507,7 +709,6 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     payout = int(bundle.get("payout", 10000) or 10000)
     raw_script = str(bundle.get("shortform_script", title))
     script = enhance_with_local_ollama(title, raw_script)
-    srt_text = str(bundle.get("srt_subtitles", ""))
     copy_draft = str(bundle.get("copy_draft", ""))
     tracking_url = str(bundle.get("tracking_url", ""))
     card_svg = str(bundle.get("card_svg", ""))
@@ -515,9 +716,6 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
 
     if card_svg:
         (OUTPUT_DIR / f"{cid}_card.svg").write_text(card_svg, encoding="utf-8")
-
-    srt_path = OUTPUT_DIR / f"{cid}_subtitles.srt"
-    srt_path.write_text(srt_text, encoding="utf-8")
 
     info_path = OUTPUT_DIR / f"{cid}_upload_info.txt"
     info_path.write_text(
@@ -527,9 +725,16 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
 
     mp3_path = OUTPUT_DIR / f"{cid}_voice.mp3"
     has_tts = generate_tts_mp3(script, mp3_path, is_korean)
+    total_dur = get_audio_duration(mp3_path, 15.0) if has_tts else 15.0
+
+    srt_path = OUTPUT_DIR / f"{cid}_subtitles.srt"
+    build_rhythmic_srt(script, total_dur, srt_path)
 
     product_img = OUTPUT_DIR / f"{cid}_product.jpg"
     has_product = resolve_product_image(bundle, product_img)
+
+    broll_imgs = resolve_broll_images(bundle, OUTPUT_DIR, cid)
+    pexels_clips = fetch_pexels_broll_clips(f"{category} {title}", OUTPUT_DIR, cid, max_clips=2)
 
     wan_broll = OUTPUT_DIR / f"{cid}_wan22_broll.mp4"
     has_wan = generate_comfyui_wan_broll(title, category, wan_broll)
@@ -539,10 +744,15 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
 
     scenes = generate_scene_overlays(OUTPUT_DIR, cid, title, category, payout, is_korean, has_product=has_product)
 
+    # 빠른 컷 타이밍 (2.5초 단위) & BGM + 전환 SFX 생성
+    cut_times = [2.5, 5.0, 7.5, 10.5]
+    bgm_wav = OUTPUT_DIR / f"{cid}_bgm.wav"
+    has_bgm = generate_bgm_and_sfx_wav(bgm_wav, total_dur + 0.5, cut_times)
+
     mp4_path = OUTPUT_DIR / f"{cid}_shorts.mp4"
     srt_escaped = escape_subtitles_filter(srt_path)
     vcodec = "h264_nvenc" if has_nvenc_gpu() else "libx264"
-    print(f"[FFmpeg 인코더] {vcodec} ({'RTX GPU 가속' if vcodec == 'h264_nvenc' else 'CPU'}) | 제품사진: {has_product}")
+    print(f"[FFmpeg 인코더] {vcodec} | 길이: {total_dur:.1f}s | 제품사진: {has_product} | B-roll: {len(broll_imgs) + len(pexels_clips)}")
 
     inputs = []
     if has_wan:
@@ -561,40 +771,78 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
 
     for sc in scenes:
         inputs.extend(["-loop", "1", "-t", "18", "-i", str(sc)])
+    next_idx = 4
 
+    # 다중 컷 시네마틱 몽타주 구성 (라이프스타일/스톡 + 제품 3앵글 교차 컷)
     if has_product and not has_wan:
-        # 풀폭(1080x1020) 제품 쇼케이스: 3단계 시네마틱 카메라 컷 (와이드 줌인 -> 디테일 팬 -> 풀아웃)
+        prod_idx = next_idx
         inputs.extend(["-i", str(product_img)])
+        next_idx += 1
+
+        if pexels_clips:
+            clip_idx = next_idx
+            inputs.extend(["-stream_loop", "-1", "-i", str(pexels_clips[0])])
+            next_idx += 1
+            cut1_chain = f"[{clip_idx}:v]fps=30,scale=1080:1020:force_original_aspect_ratio=increase,crop=1080:1020,trim=duration=2.5,setpts=PTS-STARTPTS[c1];"
+        elif broll_imgs:
+            b_idx = next_idx
+            inputs.extend(["-i", str(broll_imgs[0])])
+            next_idx += 1
+            cut1_chain = (
+                f"[{b_idx}:v]scale=1620:1530:force_original_aspect_ratio=increase,crop=1620:1530,"
+                f"zoompan=z='min(1.0+on*0.0014,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=75:s=1080x1020:fps=30[c1];"
+            )
+        else:
+            cut1_chain = (
+                f"[{prod_idx}:v]scale=1620:1530:force_original_aspect_ratio=increase,crop=1620:1530,"
+                f"zoompan=z='1.28':x='iw*0.1+on*1.2':y='ih*0.2':d=75:s=1080x1020:fps=30[c1];"
+            )
+
         prod_chain = (
-            "[4:v]scale=1620:1530:force_original_aspect_ratio=increase,crop=1620:1530,split=3[p1][p2][p3];"
-            "[p1]zoompan=z='min(1.0+on*0.0008,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=150:s=1080x1020:fps=30[c1];"
-            "[p2]zoompan=z='1.32':x='iw*0.18+on*0.8':y='ih*0.24':d=165:s=1080x1020:fps=30[c2];"
-            "[p3]zoompan=z='max(1.18-on*0.0008,1.02)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=225:s=1080x1020:fps=30[c3];"
-            "[c1][c2][c3]concat=n=3:v=1:a=0[prod];"
-            "[bg][prod]overlay=0:320[base];"
+            f"{cut1_chain}"
+            f"[{prod_idx}:v]scale=1620:1530:force_original_aspect_ratio=increase,crop=1620:1530,split=4[p2][p3][p4][p5];"
+            f"[p2]zoompan=z='min(1.0+on*0.0015,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=75:s=1080x1020:fps=30[c2];"
+            f"[p3]zoompan=z='1.34':x='iw*0.15+on*1.1':y='ih*0.28':d=75:s=1080x1020:fps=30[c3];"
+            f"[p4]zoompan=z='1.24':x='iw*0.32-on*1.0':y='ih*0.16':d=90:s=1080x1020:fps=30[c4];"
+            f"[p5]zoompan=z='max(1.16-on*0.0008,1.02)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=240:s=1080x1020:fps=30[c5];"
+            f"[c1][c2][c3][c4][c5]concat=n=5:v=1:a=0[prod];"
+            f"[bg][prod]overlay=0:320[base];"
         )
-        audio_idx = 5
     else:
         prod_chain = "[bg]copy[base];"
-        audio_idx = 4
 
+    voice_idx = next_idx
     if has_tts:
         inputs.extend(["-i", str(mp3_path)])
     else:
         inputs.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"])
+    next_idx += 1
 
-    # 세련된 4px 헤어라인 진행바 + 3단계 에디토리얼 오버레이 + CapCut 스타일 외곽선 자막
+    if has_bgm:
+        bgm_idx = next_idx
+        inputs.extend(["-i", str(bgm_wav)])
+        audio_chain = (
+            f"[{voice_idx}:a]volume=1.35[va];"
+            f"[{bgm_idx}:a]volume=0.38[ba];"
+            f"[va][ba]amix=inputs=2:duration=first:dropout_transition=1,loudnorm=I=-14:TP=-1.5[aout];"
+        )
+        audio_map = "[aout]"
+    else:
+        audio_chain = ""
+        audio_map = f"{voice_idx}:a"
+
     filter_complex = (
         f"{bg_chain}"
         f"{prod_chain}"
         f"[base][1:v]overlay=0:0:enable='lt(t,5.0)'[v1];"
         f"[v1][2:v]overlay=0:0:enable='between(t,5.0,10.5)'[v2];"
         f"[v2][3:v]overlay=0:0:enable='gte(t,10.5)'[v3];"
-        f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=5:color=#34d399@0.9:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=19,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=52'[vout]"
-    )
+        f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/{total_dur:.2f})':h=5:color=#34d399@0.9:t=fill,"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=58'[vout];"
+        f"{audio_chain}"
+    ).rstrip(";")
 
-    duration_flags = ["-shortest"] if has_tts else ["-t", "15"]
+    duration_flags = ["-t", f"{total_dur:.2f}"]
     cmd = [
         "ffmpeg",
         "-y",
@@ -604,7 +852,7 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
         "-map",
         "[vout]",
         "-map",
-        f"{audio_idx}:a",
+        audio_map,
         "-c:v",
         vcodec,
         "-pix_fmt",
