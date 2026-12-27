@@ -244,144 +244,143 @@
       </aside>
     </section>
 
-    <!-- TAB 3: 자동화 & 채널 설정 (3단계 통합 아코디언) -->
-    <section id="tab-setup" class="tab-panel hidden" style="max-width:780px; width:100%; margin:0 auto; display:flex; flex-direction:column; gap:12px;">
-      <!-- STEP 1: 오퍼 수집원 -->
-      <details class="step-box" open>
-        <summary>
-          <span>STEP 1. 수익 상품 자동 수집 (쿠팡 API · 구글 시트 · 스케줄)</span>
-          <span id="step1-badge" class="tag">대기</span>
-        </summary>
+    <!-- TAB 3: 자동화 & 채널 설정 (좌우 2단 풀와이드 레이아웃) -->
+    <section id="tab-setup" class="tab-panel hidden">
+      <div class="grid-2" style="align-items:start; gap:14px;">
+        <!-- 좌측: STEP 1 (수집) + STEP 2 (AI 엔진) -->
         <div style="display:flex; flex-direction:column; gap:14px;">
-          <form id="coupang-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="cp-enabled" type="checkbox" style="width:auto;" />
-              <strong>🛒 쿠팡 파트너스 오픈 API (링크 복사 없이 자동 수집)</strong>
-            </label>
-            <div class="grid-2">
-              <input id="cp-access" type="password" placeholder="Access Key (변경 시만 입력)" />
-              <input id="cp-secret" type="password" placeholder="Secret Key (변경 시만 입력)" />
+          <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="row">
+              <strong>STEP 1. 수익 상품 자동 수집</strong>
+              <span id="step1-badge" class="tag">대기</span>
             </div>
-            <div class="row" style="justify-content:flex-start; gap:8px;">
-              <button type="submit" class="primary">쿠팡 키 저장</button>
-              <button type="button" id="btn-coupang-pull">⚡ 지금 1건 가져오기</button>
-              <span id="cp-status" class="muted"></span>
-            </div>
-          </form>
-
-          <form id="auto-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="auto-enabled" type="checkbox" style="width:auto;" />
-              <strong>📄 Google Sheets CSV 자동 수집 & 예약 스케줄</strong>
-            </label>
-            <input id="auto-feed-url" placeholder="https://docs.google.com/spreadsheets/d/.../pub?output=csv" />
-            <div class="grid-2">
-              <label class="muted">하루 최대 발행 건수
-                <input id="auto-daily-limit" type="number" min="1" max="50" value="3" style="margin-top:4px;" />
+            <form id="coupang-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="cp-enabled" type="checkbox" style="width:auto;" />
+                <strong>🛒 쿠팡 파트너스 오픈 API</strong>
               </label>
-              <label class="muted">수집 간격 (분)
-                <input id="auto-interval" type="number" min="1" max="1440" value="240" style="margin-top:4px;" />
+              <div class="grid-2" style="gap:8px;">
+                <input id="cp-access" type="password" placeholder="Access Key (변경 시만 입력)" />
+                <input id="cp-secret" type="password" placeholder="Secret Key (변경 시만 입력)" />
+              </div>
+              <div class="row" style="justify-content:flex-start; gap:8px;">
+                <button type="submit" class="primary">쿠팡 키 저장</button>
+                <button type="button" id="btn-coupang-pull">⚡ 1건 가져오기</button>
+                <span id="cp-status" class="muted"></span>
+              </div>
+            </form>
+
+            <form id="auto-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="auto-enabled" type="checkbox" style="width:auto;" />
+                <strong>📄 Google Sheets CSV 스케줄</strong>
               </label>
-            </div>
-            <div class="row" style="justify-content:flex-start; gap:8px;">
-              <button type="submit" class="primary">스케줄 저장</button>
-              <button type="button" id="btn-auto-run-now">⚡ 시트에서 1건 가져오기</button>
-              <span id="auto-status-msg" class="muted"></span>
-            </div>
-            <div id="auto-save-msg" class="muted"></div>
-          </form>
-        </div>
-      </details>
+              <input id="auto-feed-url" placeholder="https://docs.google.com/spreadsheets/d/.../pub?output=csv" />
+              <div class="grid-2" style="gap:8px;">
+                <label class="muted">하루 최대 건수
+                  <input id="auto-daily-limit" type="number" min="1" max="50" value="3" style="margin-top:4px;" />
+                </label>
+                <label class="muted">수집 간격 (분)
+                  <input id="auto-interval" type="number" min="1" max="1440" value="240" style="margin-top:4px;" />
+                </label>
+              </div>
+              <div class="row" style="justify-content:flex-start; gap:8px;">
+                <button type="submit" class="primary">스케줄 저장</button>
+                <button type="button" id="btn-auto-run-now">⚡ 시트 1건 가져오기</button>
+                <span id="auto-status-msg" class="muted"></span>
+              </div>
+              <div id="auto-save-msg" class="muted"></div>
+            </form>
+          </div>
 
-      <!-- STEP 2: AI 카피 & 엔진 옵션 -->
-      <details class="step-box">
-        <summary>
-          <span>STEP 2. AI 카피 고도화 & 검수/속도 옵션</span>
-          <span id="step2-badge" class="tag">기본 무료 엔진</span>
-        </summary>
-        <div style="display:flex; flex-direction:column; gap:12px;">
-          <form id="gemini-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="gem-enabled" type="checkbox" style="width:auto;" />
-              <strong>✨ Gemini 2.5 Flash 카피 고도화 (선택 · 일일 한도 보호)</strong>
-            </label>
-            <div class="grid-2">
-              <input id="gem-key" type="password" placeholder="Gemini API Key (서버 내부 격리 저장)" />
-              <input id="gem-limit" type="number" min="1" max="200" value="30" placeholder="일일 최대 호출" />
+          <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="row">
+              <strong>STEP 2. AI 카피 & 엔진 옵션</strong>
+              <span id="step2-badge" class="tag">기본 무료 엔진</span>
             </div>
-            <div class="row" style="justify-content:flex-start; gap:8px;">
-              <button type="submit" class="primary">Gemini 저장</button>
-              <span id="gem-status" class="muted"></span>
-            </div>
-          </form>
+            <form id="gemini-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="gem-enabled" type="checkbox" style="width:auto;" />
+                <strong>✨ Gemini 2.5 Flash 고도화 (일일 한도 보호)</strong>
+              </label>
+              <div class="grid-2" style="gap:8px;">
+                <input id="gem-key" type="password" placeholder="Gemini API Key (서버 격리)" />
+                <input id="gem-limit" type="number" min="1" max="200" value="30" placeholder="일일 최대 호출" />
+              </div>
+              <div class="row" style="justify-content:flex-start; gap:8px;">
+                <button type="submit" class="primary">Gemini 저장</button>
+                <span id="gem-status" class="muted"></span>
+              </div>
+            </form>
 
-          <div class="subcard row">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="chk-manual" type="checkbox" style="width:auto;" />
-              <span>수동 검수 승인 모드 (체크 시 발행 전 직접 승인)</span>
-            </label>
-            <select id="sel-speed" style="width:auto;">
-              <option value="1800">처리 속도 1x</option>
-              <option value="1100" selected>처리 속도 2x</option>
-              <option value="450">처리 속도 4x</option>
-            </select>
+            <div class="subcard row">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="chk-manual" type="checkbox" style="width:auto;" />
+                <span>수동 검수 승인</span>
+              </label>
+              <select id="sel-speed" style="width:auto;">
+                <option value="1800">속도 1x</option>
+                <option value="1100" selected>속도 2x</option>
+                <option value="450">속도 4x</option>
+              </select>
+            </div>
           </div>
         </div>
-      </details>
 
-      <!-- STEP 3: 발행 채널 & 다계정 풀 -->
-      <details class="step-box">
-        <summary>
-          <span>STEP 3. 자동 발행 채널 연결 (텔레그램 · 워드프레스 · 다계정 풀)</span>
-          <span id="step3-badge" class="tag">설정 필요</span>
-        </summary>
+        <!-- 우측: STEP 3 (발행 채널 + 다계정 풀) -->
         <div style="display:flex; flex-direction:column; gap:14px;">
-          <form id="publish-form" style="display:flex; flex-direction:column; gap:10px;">
-            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-              <label class="row" style="justify-content:flex-start; cursor:pointer;">
-                <input id="pub-tg-enabled" type="checkbox" style="width:auto;" />
-                <strong>1. 텔레그램 채널</strong>
-              </label>
-              <div class="grid-2">
-                <input id="pub-tg-token" type="password" placeholder="Bot Token (변경 시만 입력)" />
-                <input id="pub-tg-chat" placeholder="Chat ID (예: @myrichcpa_news)" />
+          <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="row">
+              <strong>STEP 3. 자동 발행 채널 연결</strong>
+              <span id="step3-badge" class="tag">설정 필요</span>
+            </div>
+            <form id="publish-form" style="display:flex; flex-direction:column; gap:10px;">
+              <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+                <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                  <input id="pub-tg-enabled" type="checkbox" style="width:auto;" />
+                  <strong>1. 텔레그램 채널</strong>
+                </label>
+                <div class="grid-2" style="gap:8px;">
+                  <input id="pub-tg-token" type="password" placeholder="Bot Token (변경 시만 입력)" />
+                  <input id="pub-tg-chat" placeholder="Chat ID (예: @myrichcpa_news)" />
+                </div>
+                <div id="pub-tg-status" class="muted"></div>
               </div>
-              <div id="pub-tg-status" class="muted"></div>
-            </div>
 
-            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-              <label class="row" style="justify-content:flex-start; cursor:pointer;">
-                <input id="pub-wp-enabled" type="checkbox" style="width:auto;" />
-                <strong>2. 워드프레스 블로그</strong>
-              </label>
-              <div class="grid-2">
-                <input id="pub-wp-url" placeholder="https://myblog.com" />
-                <input id="pub-wp-user" placeholder="관리자 아이디" />
-                <input id="pub-wp-pass" type="password" placeholder="애플리케이션 비밀번호" />
-                <select id="pub-wp-status">
-                  <option value="publish">즉시 공개 (publish)</option>
-                  <option value="draft">임시글 (draft)</option>
-                </select>
+              <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+                <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                  <input id="pub-wp-enabled" type="checkbox" style="width:auto;" />
+                  <strong>2. 워드프레스 블로그</strong>
+                </label>
+                <div class="grid-2" style="gap:8px;">
+                  <input id="pub-wp-url" placeholder="https://myblog.com" />
+                  <input id="pub-wp-user" placeholder="관리자 아이디" />
+                  <input id="pub-wp-pass" type="password" placeholder="애플리케이션 비밀번호" />
+                  <select id="pub-wp-status">
+                    <option value="publish">즉시 공개 (publish)</option>
+                    <option value="draft">임시글 (draft)</option>
+                  </select>
+                </div>
+                <div id="pub-wp-status-msg" class="muted"></div>
               </div>
-              <div id="pub-wp-status-msg" class="muted"></div>
-            </div>
 
-            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-              <label class="row" style="justify-content:flex-start; cursor:pointer;">
-                <input id="pub-wh-enabled" type="checkbox" style="width:auto;" />
-                <strong>3. 범용 Webhook (PC 숏폼 워커 / n8n)</strong>
-              </label>
-              <input id="pub-wh-url" placeholder="https://..." />
-            </div>
+              <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+                <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                  <input id="pub-wh-enabled" type="checkbox" style="width:auto;" />
+                  <strong>3. 범용 Webhook (PC 숏폼 워커 / n8n)</strong>
+                </label>
+                <input id="pub-wh-url" placeholder="https://..." />
+              </div>
 
-            <div class="row" style="justify-content:flex-start;">
-              <button type="submit" class="primary">발행 채널 저장</button>
-              <button type="button" id="btn-test-publish">🚀 테스트 메시지 1건 발송</button>
-            </div>
-            <div id="pub-save-msg" class="muted"></div>
-          </form>
+              <div class="row" style="justify-content:flex-start;">
+                <button type="submit" class="primary">발행 채널 저장</button>
+                <button type="button" id="btn-test-publish">🚀 테스트 발송</button>
+              </div>
+              <div id="pub-save-msg" class="muted"></div>
+            </form>
+          </div>
 
-          <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="card" style="display:flex; flex-direction:column; gap:10px;">
             <strong>🛡️ 수익용 다계정 풀 (정지 분산 · 개인계정 분리)</strong>
             <form id="pool-form" class="grid-2" style="gap:8px;">
               <input id="pool-label" required placeholder="별칭 (예: 수익용 텔레그램 #2)" />
@@ -399,7 +398,7 @@
             <div id="pool-list" style="display:flex; flex-direction:column; gap:6px;"></div>
           </div>
         </div>
-      </details>
+      </div>
     </section>
   </div>
 
