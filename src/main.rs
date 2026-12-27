@@ -1,5 +1,7 @@
+mod gemini;
 mod models;
 mod network;
+mod portfolio;
 mod processor;
 mod publishing;
 mod storage;
@@ -13,7 +15,7 @@ use std::{
 };
 
 use axum::{
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse},
     routing::{delete, get, patch, post},
@@ -22,6 +24,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 use crate::models::{
@@ -43,6 +46,8 @@ struct AppContext {
     telegram_env: Option<String>,
     wordpress_env: Option<String>,
     webhook_token: String,
+    gemini: Option<gemini::Gemini>,
+    postback_token: Option<String>,
     affiliate_hosts: HashSet<String>,
     token_cache: Arc<RwLock<HashMap<String, Instant>>>,
 }
@@ -63,6 +68,25 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .to_owned();
     let telegram_env = setting("TELEGRAM_BOT_TOKEN");
     let wordpress_env = setting("WP_APP_PASSWORD");
+    let gemini = setting("GEMINI_API_KEY")
+        .map(|key| {
+            gemini::Gemini::new(
+                key,
+                setting("APEX_GEMINI_MODEL").unwrap_or_else(|| "gemini-2.5-flash".into()),
+            )
+            .ok_or("Invalid APEX_GEMINI_MODEL")
+        })
+        .transpose()?;
+    let postback_token = setting("APEX_POSTBACK_TOKEN");
+    if postback_token.as_deref().is_some_and(|value| {
+        value.len() < 32
+            || !value.is_ascii()
+            || value.bytes().any(|byte| byte.is_ascii_whitespace())
+    }) {
+        return Err(
+            "APEX_POSTBACK_TOKEN requires at least 32 ASCII characters without whitespace".into(),
+        );
+    }
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
@@ -79,6 +103,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             ),
             credentials: Credentials::default(),
             seen_feed_links: Default::default(),
+            portfolio: Default::default(),
         },
     )
     .await?;
@@ -90,6 +115,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         telegram_env,
         wordpress_env,
         webhook_token: setting("APEX_WEBHOOK_TOKEN").unwrap_or_default(),
+        gemini,
+        postback_token,
         affiliate_hosts: setting("APEX_AFFILIATE_HOSTS")
             .unwrap_or_default()
             .split(',')
@@ -105,6 +132,11 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .route("/health", get(|| async { StatusCode::OK }))
         .route("/api/firebase-config", get(serve_firebase_config))
         .route("/api/state", get(get_state))
+        .route("/api/portfolio", get(get_portfolio).post(update_portfolio))
+        .route(
+            "/api/portfolio/postback",
+            post(conversion_postback).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -140,6 +172,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 async fn background(ctx: AppContext) {
     let refresh_period = Duration::from_secs(20);
     let mut next_refresh = Instant::now() + refresh_period;
+    let mut next_maintenance = Instant::now();
     loop {
         if Instant::now() >= next_refresh {
             if let Err(error) = ctx.office.refresh().await {
@@ -147,16 +180,42 @@ async fn background(ctx: AppContext) {
             }
             next_refresh = Instant::now() + refresh_period;
         }
-        if let Ok(speed) = ctx
+        let (has_work, current_speed) = ctx
             .office
-            .update(|state| {
-                let office = &mut state.office;
-                publishing::maintain_status(office, Utc::now());
-                office.tick();
-                Ok(office.speed_ms)
+            .read(|state| {
+                (
+                    state.office.running
+                        && state
+                            .office
+                            .campaigns
+                            .iter()
+                            .any(|campaign| campaign.status == CampaignStatus::InProgress),
+                    state.office.speed_ms,
+                )
             })
-            .await
-        {
+            .await;
+        let due = Instant::now() >= next_maintenance;
+        let speed = if has_work || due {
+            let result = ctx
+                .office
+                .update(|state| {
+                    let office = &mut state.office;
+                    if due {
+                        publishing::maintain_status(office, Utc::now());
+                    }
+                    office.tick();
+                    Ok(office.speed_ms)
+                })
+                .await;
+            if due && result.is_ok() {
+                next_maintenance = Instant::now() + refresh_period;
+            }
+            result
+        } else {
+            Ok(current_speed)
+        };
+        if let Ok(speed) = speed {
+            portfolio::prepare_next(&ctx).await;
             publishing::dispatch_next(&ctx).await;
             let _ = pull_feed(&ctx, false).await;
             tokio::time::sleep(Duration::from_millis(speed.max(250))).await;
@@ -273,6 +332,97 @@ async fn get_state(
     Ok(Json(
         ctx.office.read(|state| display_state(&ctx, state)).await,
     ))
+}
+
+async fn get_portfolio(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<portfolio::Report>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    Ok(Json(
+        ctx.office
+            .read(|state| {
+                portfolio::report(
+                    state,
+                    ctx.gemini.is_some(),
+                    ctx.postback_token.is_some(),
+                    Utc::now(),
+                )
+            })
+            .await,
+    ))
+}
+
+async fn update_portfolio(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(config): Json<portfolio::Config>,
+) -> Result<StatusCode, (StatusCode, &'static str)> {
+    verify_owner(&ctx, &headers)
+        .await
+        .map_err(|status| (status, "포트폴리오 설정 권한 확인 실패"))?;
+    if config.daily_placement_budget_krw > 100_000_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "일일 배정 비용은 1억 원 이하로 입력하세요",
+        ));
+    }
+    if !(1..=30).contains(&config.daily_model_calls) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Gemini 일일 호출 한도를 1~30회로 설정하세요",
+        ));
+    }
+    if config.enabled && (ctx.gemini.is_none() || ctx.postback_token.is_none()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "서버에 GEMINI_API_KEY와 APEX_POSTBACK_TOKEN을 설정하세요",
+        ));
+    }
+    ctx.office
+        .update(|state| {
+            if config.enabled && !publishing::portfolio_ready(state, &ctx, config.channel) {
+                return Err(StatusCode::CONFLICT);
+            }
+            state.portfolio.config.clone_from(&config);
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+        .map_err(|status| {
+            (
+                status,
+                if status == StatusCode::CONFLICT {
+                    "Telegram 또는 공개 발행 모드의 WordPress를 먼저 연결하세요"
+                } else {
+                    "포트폴리오 설정을 저장할 수 없습니다"
+                },
+            )
+        })
+}
+
+async fn conversion_postback(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(event): Json<portfolio::Conversion>,
+) -> Result<Json<portfolio::Receipt>, StatusCode> {
+    let token = ctx.postback_token.as_deref().ok_or(StatusCode::NOT_FOUND)?;
+    let supplied = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.strip_prefix("Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !bool::from(token.as_bytes().ct_eq(supplied.as_bytes())) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    ctx.office
+        .update(|state| {
+            Ok(Json(portfolio::record_conversion(
+                state,
+                &event,
+                Utc::now(),
+            )?))
+        })
+        .await
 }
 
 async fn get_campaign_card_svg(
@@ -490,6 +640,21 @@ async fn pull_feed(
     manual: bool,
 ) -> Result<Option<String>, (StatusCode, &'static str)> {
     let now = Utc::now();
+    if !manual
+        && !ctx
+            .office
+            .read(|state| {
+                let schedule = &state.office.auto_schedule;
+                state.office.running
+                    && schedule.enabled
+                    && schedule.last_run_at.is_none_or(|at| {
+                        (now - at).num_seconds() >= schedule.interval_minutes as i64 * 60
+                    })
+            })
+            .await
+    {
+        return Ok(None);
+    }
     let claim = ctx
         .office
         .update(|state| {
@@ -565,41 +730,63 @@ async fn pull_feed(
     let next = ctx
         .office
         .update(|state| {
-            let office = &mut state.office;
-            if office.auto_schedule.last_run_at != Some(now) {
+            if state.office.auto_schedule.last_run_at != Some(now) {
                 return Ok(None);
             }
-            office.auto_schedule.fetching = false;
-            if office.auto_schedule.feed_url != url
-                || !office.running
-                || (!manual && !office.auto_schedule.enabled)
+            state.office.auto_schedule.fetching = false;
+            if state.office.auto_schedule.feed_url != url
+                || !state.office.running
+                || (!manual && !state.office.auto_schedule.enabled)
             {
                 return Ok(None);
             }
             let rows = match &feed {
                 Ok(rows) => rows,
                 Err(message) => {
-                    office.auto_schedule.last_feed_status = (*message).into();
+                    state.office.auto_schedule.last_feed_status = (*message).into();
                     return Ok(None);
                 }
             };
-            for offer in rows {
-                let Some(raw) = offer.affiliate_url.as_ref() else {
+            let allowed = |raw: &str| {
+                network::public_https(raw).is_some_and(|url| {
+                    url.domain()
+                        .is_some_and(|host| ctx.affiliate_hosts.contains(host))
+                })
+            };
+            if state.portfolio.config.enabled {
+                if !publishing::portfolio_ready(state, ctx, state.portfolio.config.channel)
+                    || ctx.postback_token.is_none()
+                {
+                    state.office.auto_schedule.last_feed_status =
+                        "포트폴리오 발행 채널 또는 정산 연동을 확인하세요".into();
+                    return Ok(None);
+                }
+                if let Some((row, experiment)) = portfolio::select(state, rows, Utc::now(), allowed)
+                {
+                    if let Some(id) = portfolio::queue(state, row, experiment) {
+                        state.office.auto_schedule.last_feed_status =
+                            format!("포트폴리오에서 {id} 실험 배정");
+                        return Ok(Some(id));
+                    }
+                }
+                state.office.auto_schedule.last_feed_status =
+                    "검증 근거와 제휴 추적을 갖춘 새 실험 후보가 없습니다".into();
+                return Ok(None);
+            }
+            for row in rows {
+                let offer = &row.offer;
+                let Some(raw) = offer.affiliate_url.as_deref() else {
                     continue;
                 };
-                if !network::public_https(raw)
-                    .and_then(|url| url.domain().map(str::to_owned))
-                    .is_some_and(|host| ctx.affiliate_hosts.contains(&host))
-                    || !state.seen_feed_links.insert(raw.clone())
-                {
+                if !allowed(raw) || !state.seen_feed_links.insert(raw.into()) {
                     continue;
                 }
-                let campaign = office.inject_sample_offer(Some(offer.clone()));
-                office.auto_schedule.last_feed_status =
+                let campaign = state.office.inject_sample_offer(Some(offer.clone()));
+                state.office.auto_schedule.last_feed_status =
                     format!("시트에서 {} 수집 완료", campaign.id);
                 return Ok(Some(campaign.id));
             }
-            office.auto_schedule.last_feed_status =
+            state.office.auto_schedule.last_feed_status =
                 "등록된 제휴 도메인의 새 오퍼가 없습니다".into();
             Ok(None)
         })

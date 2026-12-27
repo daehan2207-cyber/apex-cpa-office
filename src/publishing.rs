@@ -41,6 +41,15 @@ impl Destination {
             Self::Webhook { .. } => "Webhook",
         }
     }
+
+    fn portfolio_channel(&self) -> Option<crate::portfolio::Channel> {
+        use crate::portfolio::Channel;
+        match self {
+            Self::Telegram { .. } => Some(Channel::Telegram),
+            Self::WordPress { draft: false, .. } => Some(Channel::WordPress),
+            _ => None,
+        }
+    }
 }
 
 fn destinations(state: &SavedOffice, ctx: &AppContext) -> Vec<Destination> {
@@ -82,6 +91,16 @@ fn destinations(state: &SavedOffice, ctx: &AppContext) -> Vec<Destination> {
         });
     }
     destinations
+}
+
+pub fn portfolio_ready(
+    state: &SavedOffice,
+    ctx: &AppContext,
+    channel: crate::portfolio::Channel,
+) -> bool {
+    destinations(state, ctx)
+        .iter()
+        .any(|destination| destination.portfolio_channel() == Some(channel))
 }
 
 fn queued_result(channel: &str) -> PublishResult {
@@ -188,11 +207,28 @@ fn may_send(campaign: &Campaign, office: &OfficeState, now: DateTime<Utc>) -> bo
 
 pub async fn dispatch_next(ctx: &AppContext) {
     let now = Utc::now();
+    if !ctx
+        .office
+        .read(|state| {
+            state.office.running
+                && state.office.campaigns.iter().any(|c| {
+                    matches!(
+                        c.status,
+                        CampaignStatus::ReadyToPublish | CampaignStatus::Publishing
+                    ) && (c.experiment.is_none()
+                        || state.portfolio.config.enabled && ctx.postback_token.is_some())
+                })
+        })
+        .await
+    {
+        return;
+    }
     let candidate = ctx
         .office
         .read(|state| {
             let office = &state.office;
-            if !office.running || destinations(state, ctx).is_empty() {
+            let targets = destinations(state, ctx);
+            if !office.running || targets.is_empty() {
                 return None;
             }
             office
@@ -202,6 +238,13 @@ pub async fn dispatch_next(ctx: &AppContext) {
                 .find(|c| {
                     c.status == CampaignStatus::ReadyToPublish
                         && !c.is_demo
+                        && c.experiment.as_ref().is_none_or(|experiment| {
+                            state.portfolio.config.enabled
+                                && ctx.postback_token.is_some()
+                                && targets.iter().any(|target| {
+                                    target.portfolio_channel() == Some(experiment.channel)
+                                })
+                        })
                         && !c.qa_checks.link_health_ok
                         && c.next_link_check_at.is_none_or(|at| at <= now)
                         && may_send(c, office, now)
@@ -259,7 +302,13 @@ pub async fn dispatch_next(ctx: &AppContext) {
         .office
         .update(|state| {
             let targets = destinations(state, ctx);
-            Ok(claim_next(&mut state.office, &targets, Utc::now()))
+            Ok(claim_next(
+                &mut state.office,
+                &targets,
+                state.portfolio.config.enabled && ctx.postback_token.is_some(),
+                state.portfolio.config.daily_placement_budget_krw,
+                Utc::now(),
+            ))
         })
         .await
     else {
@@ -313,6 +362,8 @@ pub async fn dispatch_next(ctx: &AppContext) {
 fn claim_next(
     office: &mut OfficeState,
     targets: &[Destination],
+    portfolio_enabled: bool,
+    portfolio_budget_krw: u64,
     now: DateTime<Utc>,
 ) -> Option<(Campaign, Destination, u32)> {
     if !office.running
@@ -326,6 +377,7 @@ fn claim_next(
     }
     let (used, held) = daily_usage(office, now);
     let revision = office.publish_config_revision;
+    let portfolio_reserved = crate::portfolio::reserved_cost_today(office, now);
     for campaign in office.campaigns.iter_mut().rev() {
         if campaign.is_demo
             || !campaign.qa_checks.link_health_ok
@@ -336,6 +388,24 @@ fn claim_next(
         {
             continue;
         }
+        if campaign.experiment.is_some()
+            && (!portfolio_enabled
+                || !crate::portfolio::fits_budget(
+                    campaign,
+                    portfolio_reserved,
+                    portfolio_budget_krw,
+                    now,
+                ))
+        {
+            continue;
+        }
+        let allowed_target = |target: &&Destination| {
+            campaign
+                .experiment
+                .as_ref()
+                .is_none_or(|experiment| target.portfolio_channel() == Some(experiment.channel))
+        };
+        let allowed_targets: Vec<_> = targets.iter().filter(allowed_target).collect();
         if campaign
             .publish_config_revision
             .is_some_and(|old| old != revision)
@@ -356,9 +426,12 @@ fn claim_next(
         if !already_sent && !already_held && used + held >= office.auto_schedule.daily_limit {
             continue;
         }
-        if campaign.publish_results.is_empty() && !targets.is_empty() {
-            campaign.publish_results = targets.iter().map(|d| queued_result(d.name())).collect();
-            campaign.channels = targets.iter().map(|d| d.name().into()).collect();
+        if campaign.publish_results.is_empty() && !allowed_targets.is_empty() {
+            campaign.publish_results = allowed_targets
+                .iter()
+                .map(|d| queued_result(d.name()))
+                .collect();
+            campaign.channels = allowed_targets.iter().map(|d| d.name().into()).collect();
             campaign.publish_config_revision = Some(revision);
         }
         let Some(entry) = campaign.publish_results.iter_mut().find(|entry| {
@@ -368,7 +441,10 @@ fn claim_next(
         }) else {
             continue;
         };
-        let Some(target) = targets.iter().find(|target| target.name() == entry.channel) else {
+        let Some(target) = allowed_targets
+            .into_iter()
+            .find(|target| target.name() == entry.channel)
+        else {
             entry.status = DeliveryStatus::Failed;
             entry.detail = "발행 대상 또는 인증 정보가 설정되어 있지 않습니다".into();
             update_campaign_status(campaign);
@@ -577,6 +653,7 @@ fn request_for(
             let content = if test {
                 copy
             } else {
+                let copy = copy.replace('\n', "<br>\n");
                 format!("<p>{copy}</p><p><a href=\"{link}\" rel=\"sponsored noopener noreferrer\">핵심 조건 확인하기</a></p>")
             };
             http.post(url)
@@ -658,16 +735,22 @@ mod tests {
         let second = ready_offer(&mut office, "second");
         let targets = [webhook("https://example.com/webhook".into())];
         let now = "2026-01-01T05:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        assert_eq!(claim_next(&mut office, &targets, now).unwrap().0.id, first);
-        assert!(claim_next(&mut office, &targets, now).is_none());
+        assert_eq!(
+            claim_next(&mut office, &targets, false, 0, now)
+                .unwrap()
+                .0
+                .id,
+            first
+        );
+        assert!(claim_next(&mut office, &targets, false, 0, now).is_none());
 
         let later = now + CLAIM_TIMEOUT;
         maintain_status(&mut office, later);
         assert_eq!(office.campaigns[1].status, CampaignStatus::NeedsReview);
         assert_eq!(daily_usage(&office, later), (0, 1));
-        assert!(claim_next(&mut office, &targets, later).is_none());
+        assert!(claim_next(&mut office, &targets, false, 0, later).is_none());
         assert_eq!(
-            claim_next(&mut office, &targets, later + Duration::days(1))
+            claim_next(&mut office, &targets, false, 0, later + Duration::days(1))
                 .unwrap()
                 .0
                 .id,
@@ -683,19 +766,22 @@ mod tests {
         let second = ready_offer(&mut office, "second");
         let targets = [webhook("https://example.com/webhook".into())];
         let now = "2026-01-01T14:59:59Z".parse::<DateTime<Utc>>().unwrap();
-        let (campaign, _, _) = claim_next(&mut office, &targets, now).unwrap();
+        let (campaign, _, _) = claim_next(&mut office, &targets, false, 0, now).unwrap();
         assert_eq!(campaign.id, first);
         let campaign = office.campaigns.iter_mut().find(|c| c.id == first).unwrap();
         campaign.publish_results[0].status = DeliveryStatus::Sent;
         mark_received(campaign, 0, &mut office.stats, now);
         update_campaign_status(campaign);
-        assert!(claim_next(&mut office, &targets, now).is_none());
+        assert!(claim_next(&mut office, &targets, false, 0, now).is_none());
 
         let midnight = now + Duration::seconds(1);
         maintain_status(&mut office, midnight);
         assert_eq!(office.auto_schedule.published_today, 0);
         assert_eq!(
-            claim_next(&mut office, &targets, midnight).unwrap().0.id,
+            claim_next(&mut office, &targets, false, 0, midnight)
+                .unwrap()
+                .0
+                .id,
             second
         );
     }
@@ -751,5 +837,46 @@ mod tests {
         assert_eq!(uncertain.status, DeliveryStatus::Uncertain);
         assert!(uncertain.retry_at.is_none());
         server.abort();
+    }
+
+    #[test]
+    fn portfolio_respects_budget_pause_and_its_single_public_channel() {
+        use crate::portfolio::{Angle, Channel, Evidence, Experiment, PlanStatus};
+
+        let mut office = OfficeState::new(false, String::new(), String::new());
+        ready_offer(&mut office, "experiment");
+        office.campaigns[0].experiment = Some(Experiment {
+            offer_url: "https://example.com/experiment".into(),
+            channel: Channel::WordPress,
+            angle: Angle::Checklist,
+            variant: 1,
+            exploratory: true,
+            evidence: Evidence::from_csv("첫 번째 근거|두 번째 근거", "sub_id", "500").unwrap(),
+            plan_status: PlanStatus::Gemini,
+            model_claimed_at: None,
+        });
+        let wordpress = |draft| Destination::WordPress {
+            url: "https://example.com/wp-json/wp/v2/posts".into(),
+            username: "fixture".into(),
+            password: String::new(),
+            draft,
+        };
+        let targets = [
+            webhook("https://example.com/webhook".into()),
+            Destination::Telegram {
+                chat: "fixture".into(),
+                token: String::new(),
+            },
+            wordpress(true),
+        ];
+        let now = Utc::now();
+        assert!(claim_next(&mut office, &targets, true, 500, now).is_none());
+        let targets = [targets[0].clone(), targets[1].clone(), wordpress(false)];
+        assert!(claim_next(&mut office, &targets, false, 500, now).is_none());
+        assert!(claim_next(&mut office, &targets, true, 499, now).is_none());
+        let (campaign, target, _) = claim_next(&mut office, &targets, true, 500, now).unwrap();
+        assert_eq!(target.name(), "WordPress");
+        assert_eq!(campaign.channels, ["WordPress"]);
+        assert_eq!(crate::portfolio::reserved_cost_today(&office, now), 500);
     }
 }

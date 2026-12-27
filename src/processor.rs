@@ -65,7 +65,7 @@ const SAMPLE_OFFERS: &[SampleOffer] = &[
     },
 ];
 
-const FORBIDDEN_WORDS: &[&str] = &["무조건", "100%", "완치", "절대", "보장"];
+pub(crate) const FORBIDDEN_WORDS: &[&str] = &["무조건", "100%", "완치", "절대", "보장"];
 
 pub fn now_hms() -> String {
     Local::now().format("%H:%M:%S").to_string()
@@ -357,6 +357,7 @@ impl OfficeState {
             },
             publish_results: Vec::new(),
             is_demo,
+            experiment: None,
             publish_config_revision: None,
             next_link_check_at: None,
             created_at: Utc::now().to_rfc3339(),
@@ -386,10 +387,16 @@ impl OfficeState {
             return;
         }
 
-        let target_idx = self
-            .campaigns
-            .iter()
-            .rposition(|c| c.status == CampaignStatus::InProgress);
+        let target_idx = self.campaigns.iter().rposition(|c| {
+            c.status == CampaignStatus::InProgress
+                && c.experiment.as_ref().is_none_or(|experiment| {
+                    matches!(
+                        experiment.plan_status,
+                        crate::portfolio::PlanStatus::Gemini
+                            | crate::portfolio::PlanStatus::EvidenceTemplate
+                    )
+                })
+        });
 
         if let Some(idx) = target_idx {
             let stage = self.campaigns[idx].stage;
@@ -515,6 +522,9 @@ impl OfficeState {
         }) else {
             return false;
         };
+        if self.campaigns[idx].experiment.is_some() {
+            return false;
+        }
         let campaign = &mut self.campaigns[idx];
         campaign.copy_draft = format!(
             "[{} 가이드] {} — 신청 전 조건을 확인하세요. ※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다.",

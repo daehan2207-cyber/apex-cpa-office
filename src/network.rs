@@ -2,7 +2,12 @@ use std::{collections::HashSet, time::Duration};
 
 use reqwest::{header::LOCATION, Client, Response, Url};
 
-use crate::models::InjectOfferPayload;
+use crate::{models::InjectOfferPayload, portfolio::Evidence};
+
+pub struct FeedOffer {
+    pub offer: InjectOfferPayload,
+    pub evidence: Option<Evidence>,
+}
 
 pub fn public_https(input: &str) -> Option<Url> {
     let url = Url::parse(input.trim()).ok()?;
@@ -83,10 +88,7 @@ pub async fn check_affiliate(
     }
 }
 
-pub async fn fetch_offers(
-    client: &Client,
-    input: &str,
-) -> Result<Vec<InjectOfferPayload>, &'static str> {
+pub async fn fetch_offers(client: &Client, input: &str) -> Result<Vec<FeedOffer>, &'static str> {
     let url = sheet_url(input).ok_or("Google Sheets CSV 주소를 설정하세요")?;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut response = get_with_redirects(client, url, |host| {
@@ -110,7 +112,7 @@ pub async fn fetch_offers(
     .map_err(|_| "Google Sheets 요청 시간 초과")?
 }
 
-fn parse_offers(csv: &[u8]) -> Result<Vec<InjectOfferPayload>, &'static str> {
+fn parse_offers(csv: &[u8]) -> Result<Vec<FeedOffer>, &'static str> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
@@ -143,12 +145,20 @@ fn parse_offers(csv: &[u8]) -> Result<Vec<InjectOfferPayload>, &'static str> {
         {
             continue;
         }
-        offers.push(InjectOfferPayload {
-            title: Some(title.into()),
-            category: Some(category.into()),
-            payout: Some(payout),
-            affiliate_url: Some(link.into()),
-            epc: None,
+        let evidence = row
+            .get(4)
+            .zip(row.get(5))
+            .zip(row.get(6))
+            .and_then(|((facts, parameter), cost)| Evidence::from_csv(facts, parameter, cost));
+        offers.push(FeedOffer {
+            offer: InjectOfferPayload {
+                title: Some(title.into()),
+                category: Some(category.into()),
+                payout: Some(payout),
+                affiliate_url: Some(link.into()),
+                epc: None,
+            },
+            evidence,
         });
     }
     Ok(offers)
@@ -163,9 +173,9 @@ mod tests {
         let csv = "상품명,카테고리,단가,제휴링크URL\r\n\"상품, 요약\",금융,18000,https://example.com/offer#section\r\n오류,기타,abc,https://example.com/bad\r\n";
         let rows = parse_offers(csv.as_bytes()).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].title.as_deref(), Some("상품, 요약"));
+        assert_eq!(rows[0].offer.title.as_deref(), Some("상품, 요약"));
         assert_eq!(
-            rows[0].affiliate_url.as_deref(),
+            rows[0].offer.affiliate_url.as_deref(),
             Some("https://example.com/offer")
         );
     }

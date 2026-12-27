@@ -76,6 +76,19 @@
     .auth-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .auth-box { max-width: 420px; width: 100%; text-align: center; display: flex; flex-direction: column; gap: 14px; }
     .error-banner { background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 12px; text-align: left; }
+    .portfolio-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr); gap: 14px; }
+    .portfolio-flow { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; min-width: 0; }
+    .portfolio-layout > .card { min-width: 0; }
+    .portfolio-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    .portfolio-table th, .portfolio-table td { border-bottom: 1px solid var(--border); padding: 9px; text-align: left; vertical-align: top; }
+    .portfolio-table th { color: var(--muted); font-size: 12px; }
+    .portfolio-table td:not(:first-child), .portfolio-table th:not(:first-child) { white-space: nowrap; }
+    .portfolio-table td:first-child { min-width: 140px; }
+    .portfolio-form { display: grid; gap: 13px; }
+    .portfolio-form label { display: grid; gap: 4px; }
+    .portfolio-form label.row { display: flex; justify-content: flex-start; align-items: flex-start; gap: 8px; }
+    .portfolio-form input[type="checkbox"] { width: auto; }
+    @media (max-width: 800px) { .portfolio-layout { grid-template-columns: minmax(0, 1fr); } }
     .card-preview img { width: 100%; height: auto; border-radius: 8px; display: block; }
   </style>
 </head>
@@ -127,7 +140,7 @@
 
     <div id="app-error" class="error-banner hidden" role="alert"></div>
 
-    <section class="grid-4">
+    <section id="ops-metrics" class="grid-4 hidden">
       <div class="card">
         <div class="muted">가동 중 AI 직원</div>
         <div id="kpi-staff" class="kpi-val">0명</div>
@@ -151,7 +164,8 @@
     </section>
 
     <nav class="tabs">
-      <button class="tab-btn active" data-tab="office">🏢 AI 사무실 & 조직도</button>
+      <button class="tab-btn active" data-tab="portfolio">수익 포트폴리오</button>
+      <button class="tab-btn" data-tab="office">🏢 AI 사무실 & 조직도</button>
       <button class="tab-btn" data-tab="pipeline">⚙️ 6단계 프로세서 보드</button>
       <button class="tab-btn" data-tab="qa">🛡️ 검수·미디어·발행 데스크 <span id="qa-badge" class="tag hidden">0</span></button>
       <button class="tab-btn" data-tab="auto">🤖 무인 자동화 (수집·예약)</button>
@@ -159,8 +173,71 @@
       <button class="tab-btn" data-tab="logs">📟 실시간 협업 로그</button>
     </nav>
 
+    <section id="tab-portfolio" class="tab-panel portfolio-layout">
+      <div class="portfolio-flow">
+        <div class="card">
+          <div class="row">
+            <h2 style="font-size:18px; margin:0;">제휴 수익 실험</h2>
+            <span id="portfolio-mode" class="muted"></span>
+          </div>
+          <div class="grid-4" style="margin-top:14px;">
+            <div class="subcard"><div class="muted">승인 수수료</div><div id="portfolio-commission" class="kpi-val">–</div></div>
+            <div class="subcard"><div class="muted">등록한 발행 비용</div><div id="portfolio-cost" class="kpi-val">–</div></div>
+            <div class="subcard"><div class="muted">순기여액</div><div id="portfolio-contribution" class="kpi-val">–</div></div>
+          </div>
+          <p id="portfolio-feedback" class="muted" role="status"></p>
+        </div>
+        <div class="card">
+          <h3 style="margin:0;">광고 각도별 결과</h3>
+          <div style="overflow-x:auto;">
+            <table class="portfolio-table">
+              <thead><tr><th scope="col">광고 각도</th><th scope="col">발행 / 7일 경과</th><th scope="col">승인 전환</th><th scope="col">순기여액</th></tr></thead>
+              <tbody id="portfolio-angles"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin:0;">최근 실험</h3>
+          <div style="overflow-x:auto;">
+            <table class="portfolio-table">
+              <thead><tr><th scope="col">캠페인</th><th scope="col">각도 / 원고</th><th scope="col">채널 / 상태</th><th scope="col">승인 수수료</th></tr></thead>
+              <tbody id="portfolio-recent"><tr><td colspan="4" class="muted">실험을 불러오는 중입니다.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <aside class="card" style="height:fit-content;">
+        <h3 style="margin:0 0 12px;">실험 운영 설정</h3>
+        <p id="portfolio-connections" class="muted"></p>
+        <form id="portfolio-form" class="portfolio-form">
+          <label class="row"><input id="portfolio-enabled" type="checkbox">포트폴리오 모드 켜기</label>
+          <label>실험 발행 채널
+            <select id="portfolio-channel">
+              <option value="telegram">Telegram</option>
+              <option value="wordpress">WordPress 공개글</option>
+            </select>
+          </label>
+          <label>일일 발행 비용 한도 (원)
+            <input id="portfolio-budget" type="number" min="0" max="100000000" value="0" required>
+            <span id="portfolio-budget-used" class="muted"></span>
+          </label>
+          <label>일일 Gemini 호출 한도
+            <input id="portfolio-model-limit" type="number" min="1" max="30" value="3" required>
+            <span id="portfolio-model-used" class="muted"></span>
+          </label>
+          <label class="row"><input id="portfolio-repeat" type="checkbox">첫 발행 7일 후 각도가 다른 소재 1건 추가 허용</label>
+          <p class="muted" style="margin:0;">시트에 승인 근거, 제휴망 Sub-ID 파라미터, 발행 비용을 등록해야 실험 후보에 포함됩니다.</p>
+          <div class="row">
+            <button type="submit" class="primary">실험 설정 저장</button>
+            <button type="button" id="portfolio-open-schedule">자동 수집 설정</button>
+          </div>
+          <div id="portfolio-message" class="muted" role="status"></div>
+        </form>
+      </aside>
+    </section>
+
     <!-- TAB 1: 오피스 -->
-    <section id="tab-office" class="tab-panel office-layout">
+    <section id="tab-office" class="tab-panel office-layout hidden">
       <div style="display:flex; flex-direction:column; gap:16px;">
         <div class="card">
           <div class="row" style="margin-bottom:10px;">
@@ -491,10 +568,77 @@
       }
     }
 
+    let portfolioReadAt = 0;
+    let portfolioReading = false;
+    const money = new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' });
+    const angleNames = { checklist: '조건 체크', use_case: '사용 상황', suitability: '적합성' };
+    const planNames = { waiting: '대기', planning: 'Gemini 분석 중', gemini: 'Gemini 구성', evidence_template: '근거 템플릿' };
+
+    function tableRow(values) {
+      const row = document.createElement('tr');
+      for (const value of values) {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      }
+      return row;
+    }
+
+    async function fetchPortfolio(syncForm = false) {
+      if (portfolioReading) return;
+      portfolioReading = true;
+      try {
+        const response = await apiFetch('/api/portfolio');
+        const report = await response.json();
+        const { config, totals } = report;
+        document.getElementById('portfolio-commission').textContent = money.format(totals.commission_krw);
+        document.getElementById('portfolio-cost').textContent = money.format(totals.declared_cost_krw);
+        document.getElementById('portfolio-contribution').textContent = money.format(totals.contribution_krw);
+        document.getElementById('portfolio-mode').textContent = config.enabled ? '포트폴리오 가동' : '포트폴리오 꺼짐';
+        const feedback = report.feedback_active ? '최근 정산 수신 확인' : '학습에 사용할 최근 정산 데이터 없음';
+        document.getElementById('portfolio-feedback').textContent =
+          `${feedback} · 순기여액에는 시트에 입력된 비용만 반영됩니다.`;
+        document.getElementById('portfolio-connections').textContent =
+          `Gemini ${report.gemini_configured ? '설정됨' : '미설정'} · 정산 수신 ${report.postback_configured ? '설정됨' : '미설정'}`;
+        document.getElementById('portfolio-budget-used').textContent =
+          `오늘 발행·예약 비용 ${money.format(report.reserved_cost_today_krw)}`;
+        document.getElementById('portfolio-model-used').textContent = `오늘 사용 ${report.model_calls_today}회`;
+        document.getElementById('portfolio-angles').replaceChildren(...report.angles.map(({angle, totals: item}) =>
+          tableRow([angleNames[angle], `${item.sent} / ${item.mature}`, item.approved, money.format(item.contribution_krw)])
+        ));
+        const recent = report.recent.map(item => tableRow([
+          `${item.id} · ${item.title}`,
+          `${angleNames[item.angle]} / ${planNames[item.plan_status]}${item.exploratory ? ' · 탐색' : ''}`,
+          `${item.channel === 'telegram' ? 'Telegram' : 'WordPress'} · ${statusLabel(item.status)}`,
+          money.format(item.commission_krw),
+        ]));
+        if (recent.length === 0) {
+          const empty = tableRow(['등록된 실험이 없습니다.']);
+          empty.firstElementChild.colSpan = 4;
+          recent.push(empty);
+        }
+        document.getElementById('portfolio-recent').replaceChildren(...recent);
+        if (syncForm || portfolioReadAt === 0) {
+          document.getElementById('portfolio-enabled').checked = config.enabled;
+          document.getElementById('portfolio-channel').value = config.channel;
+          document.getElementById('portfolio-budget').value = config.daily_placement_budget_krw;
+          document.getElementById('portfolio-model-limit').value = config.daily_model_calls;
+          document.getElementById('portfolio-repeat').checked = config.allow_second_angle;
+        }
+        portfolioReadAt = Date.now();
+      } finally {
+        portfolioReading = false;
+      }
+    }
+
     async function fetchState() {
       const res = await apiFetch('/api/state');
       appState = await res.json();
       render();
+      if (!document.getElementById('tab-portfolio').classList.contains('hidden') &&
+          Date.now() - portfolioReadAt >= 15000) {
+        fetchPortfolio().catch(error => showAppError(error.message));
+      }
     }
 
     function render() {
@@ -609,7 +753,7 @@
                     <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span>
                   </div>
                   <div style="font-weight:600; font-size:12px;">${escapeHtml(c.title)}</div>
-                  <div class="muted">₩${c.payout.toLocaleString()} · EPC ₩${c.epc}</div>
+                  <div class="muted">₩${c.payout.toLocaleString()}${c.experiment ? " · 포트폴리오" : ` · EPC ₩${c.epc}`}</div>
                 </div>
               `).join('')}
             </div>
@@ -727,7 +871,7 @@
             </div>`).join('')}
           </div>` : ''}
           <div class="row">
-            ${['pending_qa', 'rejected'].includes(c.status) && c.media.rendered
+            ${!c.experiment && ['pending_qa', 'rejected'].includes(c.status) && c.media.rendered
               ? `<button class="primary" onclick="fixCampaign('${c.id}')">원고 교정 후 다시 검수</button>` : ''}
             ${['in_progress', 'pending_qa', 'ready_to_publish'].includes(c.status) && !c.publish_results.length
               ? `<button onclick="rejectCampaign('${c.id}')">반려</button>` : ''}
@@ -791,8 +935,33 @@
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
       document.getElementById(`tab-${name}`).classList.remove('hidden');
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.getElementById('ops-metrics').classList.toggle('hidden', name === 'portfolio');
       if (name === 'publish') syncPublishForm();
+      if (name === 'portfolio') fetchPortfolio().catch(error => showAppError(error.message));
     }
+
+    document.getElementById('portfolio-open-schedule').addEventListener('click', () => switchTab('auto'));
+    document.getElementById('portfolio-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const message = document.getElementById('portfolio-message');
+      try {
+        await apiFetch('/api/portfolio', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            enabled: document.getElementById('portfolio-enabled').checked,
+            channel: document.getElementById('portfolio-channel').value,
+            daily_placement_budget_krw: Number(document.getElementById('portfolio-budget').value),
+            daily_model_calls: Number(document.getElementById('portfolio-model-limit').value),
+            allow_second_angle: document.getElementById('portfolio-repeat').checked,
+          }),
+        });
+        message.textContent = '실험 설정을 저장했습니다.';
+        await fetchPortfolio(true);
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
     document.querySelectorAll('.qa-filter').forEach(b => b.addEventListener('click', () => {
       qaFilter = b.dataset.filter;

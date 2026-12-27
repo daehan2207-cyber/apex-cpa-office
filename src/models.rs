@@ -104,6 +104,8 @@ pub struct Campaign {
     pub qa_checks: QaChecklist,
     pub publish_results: Vec<PublishResult>,
     pub is_demo: bool,
+    #[serde(default)]
+    pub experiment: Option<crate::portfolio::Experiment>,
     pub publish_config_revision: Option<u64>,
     pub next_link_check_at: Option<DateTime<Utc>>,
     pub created_at: String,
