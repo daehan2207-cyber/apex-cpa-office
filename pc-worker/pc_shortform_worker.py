@@ -331,7 +331,7 @@ def generate_scene_overlays(
     is_korean: bool,
     has_product: bool = False,
 ) -> list[pathlib.Path]:
-    """제품 중심 미니멀 텍스트 3단계 투명 RGBA HUD 오버레이 생성"""
+    """세련된 에디토리얼 스타일 3단계 투명 RGBA 오버레이 (원색 박스 제거, 그라데이션 스크림 + 미니멀 타이포)"""
     from PIL import Image, ImageDraw, ImageFont
 
     W, H = 1080, 1920
@@ -342,81 +342,90 @@ def generate_scene_overlays(
             return ImageFont.truetype(font_path, sz)
         return ImageFont.load_default()
 
-    f_badge = load_font(30)
-    f_title = load_font(56 if has_product else 64)
-    f_title_sm = load_font(46)
-    f_sub = load_font(34)
-    f_card_b = load_font(32)
-    f_cta = load_font(38)
+    f_kicker = load_font(30)
+    f_title = load_font(62)
+    f_pill = load_font(32)
+    f_cta = load_font(34)
 
-    wrapped_big = textwrap.wrap(title, width=16 if is_korean else 24)[:2]
-    badge_text = f"HOT | {category} · 특가 비교" if is_korean else f"HOT | {category} · Top Pick"
+    wrapped_title = textwrap.wrap(title, width=16 if is_korean else 22)[:2]
+    kicker_text = f"{category} · 실시간 특가 큐레이션" if is_korean else f"{category} · Curated Pick"
 
-    def draw_header(draw: ImageDraw.ImageDraw):
-        draw.rounded_rectangle([80, 120, 540, 186], radius=33, fill=(37, 99, 235, 240))
-        draw.text((310, 153), badge_text, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
-        yc = 220
-        for line in wrapped_big:
-            draw.text((84, yc), line, font=f_title, fill=(255, 255, 255, 255))
-            yc += 72
+    def build_base_scrim() -> Image.Image:
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        # 상단 & 하단 부드러운 다크 그라데이션 스크림 (텍스트 가독성 확보)
+        for y in range(0, 400):
+            alpha = int(225 * (1 - y / 400) ** 1.3)
+            draw.line([(0, y), (W, y)], fill=(8, 11, 18, alpha))
+        for y in range(1180, H):
+            t = (y - 1180) / (H - 1180)
+            alpha = int(240 * (t ** 0.85))
+            draw.line([(0, y), (W, y)], fill=(8, 11, 18, alpha))
 
-    def draw_product_frame(draw: ImageDraw.ImageDraw):
-        if has_product:
-            # 중앙 상단 920x660 제품 사진 프레임 테두리 (영상은 FFmpeg가 아래 레이어에 줌인 합성)
-            draw.rounded_rectangle([76, 336, 1004, 1004], radius=34, outline=(255, 255, 255, 90), width=4)
-            # 우측 하단 플로팅 혜택 배지
-            price_tag = f"혜택 기준 ₩{payout:,}" if is_korean else f"Value ₩{payout:,}"
-            draw.rounded_rectangle([670, 922, 980, 984], radius=22, fill=(16, 185, 129, 242))
-            draw.text((825, 953), price_tag, font=f_badge, fill=(255, 255, 255, 255), anchor="mm")
+        # 상단 미니멀 타이포그래피 (투명 배경 + 그림자)
+        draw.text((74, 126), kicker_text, font=f_kicker, fill=(148, 163, 184, 240))
+        yc = 178
+        for line in wrapped_title:
+            draw.text((76, yc + 3), line, font=f_title, fill=(0, 0, 0, 160))
+            draw.text((74, yc), line, font=f_title, fill=(255, 255, 255, 255))
+            yc += 76
+        return img
 
-    def draw_bottom_cta(draw: ImageDraw.ImageDraw, highlight: bool):
-        fill = (16, 185, 129, 245) if highlight else (29, 78, 216, 235)
-        outline = (167, 243, 208, 255) if highlight else (96, 165, 250, 255)
-        cta = "고정댓글 링크에서 지금 바로 확인 →" if is_korean else "Check the pinned comment link now →"
-        draw.rounded_rectangle([85, 1620, 995, 1730], radius=30, fill=fill, outline=outline, width=4 if highlight else 2)
-        draw.text((540, 1675), cta, font=f_cta, fill=(255, 255, 255, 255), anchor="mm")
+    def draw_glass_tag(draw: ImageDraw.ImageDraw, text: str, accent: tuple[int, int, int, int]):
+        # 제품 하단 경계에 얹히는 슬림한 프로스트 글래스 배지 1개
+        tw = min(880, max(440, len(text) * 28 + 110))
+        x0 = (W - tw) // 2
+        y0, y1 = 1230, 1300
+        draw.rounded_rectangle([x0, y0, x0 + tw, y1], radius=35, fill=(12, 17, 28, 195), outline=(255, 255, 255, 55), width=2)
+        draw.ellipse([x0 + 24, y0 + 25, x0 + 44, y0 + 45], fill=accent)
+        draw.text((W // 2 + 12, (y0 + y1) // 2), text, font=f_pill, fill=(248, 250, 252, 255), anchor="mm")
 
-    # Scene 1 (0~4.5초): 제품 사진 + 짧은 후킹 배지 1줄
-    s1 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    def draw_minimal_cta(draw: ImageDraw.ImageDraw, highlight: bool):
+        cta = "고정댓글에서 혜택 확인 →" if is_korean else "Check pinned comment →"
+        if highlight:
+            fill = (255, 255, 255, 245)
+            txt_col = (10, 15, 26, 255)
+            outline = (255, 255, 255, 255)
+        else:
+            fill = (255, 255, 255, 24)
+            txt_col = (241, 245, 249, 235)
+            outline = (255, 255, 255, 75)
+        draw.rounded_rectangle([210, 1665, 870, 1745], radius=40, fill=fill, outline=outline, width=2)
+        draw.text((540, 1705), cta, font=f_cta, fill=txt_col, anchor="mm")
+
+    # Scene 1 (0~5.0초): 전체 샷 + 훅 태그
+    s1 = build_base_scrim()
     d1 = ImageDraw.Draw(s1)
-    draw_header(d1)
-    draw_product_frame(d1)
-    hook_y = 1020 if has_product else 640
-    d1.rounded_rectangle([80, hook_y, 1000, hook_y + 92], radius=24, fill=(220, 38, 38, 235))
-    d1.text(
-        (540, hook_y + 46),
-        "아직도 비교 안 하고 정가 결제하세요?" if is_korean else "Still paying full price without checking?",
-        font=f_sub,
-        fill=(255, 255, 255, 255),
-        anchor="mm",
+    draw_glass_tag(
+        d1,
+        f"실시간 혜택 기준 ₩{payout:,}" if is_korean else f"Estimated Value ₩{payout:,}",
+        (52, 211, 153, 255),
     )
-    draw_bottom_cta(d1, highlight=False)
+    draw_minimal_cta(d1, highlight=False)
     p1 = out_dir / f"{cid}_scene1.png"
     s1.save(p1)
 
-    # Scene 2 (4.5~10.5초): 제품 사진 + 2칸 핵심 비교 스트립
-    s2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # Scene 2 (5.0~10.5초): 디테일 클로즈업 + 핵심 포인트
+    s2 = build_base_scrim()
     d2 = ImageDraw.Draw(s2)
-    draw_header(d2)
-    draw_product_frame(d2)
-    strip_y = 1020 if has_product else 640
-    d2.rounded_rectangle([80, strip_y, 525, strip_y + 92], radius=24, fill=(15, 23, 42, 232), outline=(59, 130, 246, 220), width=2)
-    d2.text((302, strip_y + 46), "01 실시간 최저가 비교" if is_korean else "01 Best Price Check", font=f_card_b, fill=(241, 245, 249, 255), anchor="mm")
-    d2.rounded_rectangle([555, strip_y, 1000, strip_y + 92], radius=24, fill=(15, 23, 42, 232), outline=(16, 185, 129, 220), width=2)
-    d2.text((777, strip_y + 46), "02 추가 혜택·사은품" if is_korean else "02 Bonus & Perks", font=f_card_b, fill=(52, 211, 153, 255), anchor="mm")
-    draw_bottom_cta(d2, highlight=False)
+    draw_glass_tag(
+        d2,
+        "최저가 · 사은품 조건 비교 완료" if is_korean else "Price & Bonus Perks Compared",
+        (96, 165, 250, 255),
+    )
+    draw_minimal_cta(d2, highlight=False)
     p2 = out_dir / f"{cid}_scene2.png"
     s2.save(p2)
 
-    # Scene 3 (10.5초~끝): 제품 사진 + 강력한 CTA 배너
-    s3 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # Scene 3 (10.5초~끝): 풀아웃 + 화이트 CTA 하이라이트
+    s3 = build_base_scrim()
     d3 = ImageDraw.Draw(s3)
-    draw_header(d3)
-    draw_product_frame(d3)
-    cta_y = 1020 if has_product else 640
-    d3.rounded_rectangle([80, cta_y, 1000, cta_y + 92], radius=24, fill=(6, 95, 70, 240), outline=(52, 211, 153, 255), width=3)
-    d3.text((540, cta_y + 46), "지금 아래 고정댓글에서 특가 확인 ▼" if is_korean else "Tap pinned comment link below ▼", font=f_sub, fill=(255, 255, 255, 255), anchor="mm")
-    draw_bottom_cta(d3, highlight=True)
+    draw_glass_tag(
+        d3,
+        "지금 아래 고정댓글 링크 확인" if is_korean else "Tap the pinned comment link",
+        (52, 211, 153, 255),
+    )
+    draw_minimal_cta(d3, highlight=True)
     p3 = out_dir / f"{cid}_scene3.png"
     s3.save(p3)
 
@@ -506,24 +515,27 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     elif has_backdrop:
         inputs.extend(["-i", str(backdrop_png)])
         bg_chain = (
-            "[0:v]zoompan=z='min(zoom+0.0005,1.18)':"
-            "x='iw/2-(iw/zoom/2)+sin(on/45)*30':y='ih/2-(ih/zoom/2)+cos(on/55)*20':"
+            "[0:v]zoompan=z='min(zoom+0.0004,1.14)':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             "d=540:s=1080x1920:fps=30[bg];"
         )
     else:
-        inputs.extend(["-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:r=30:d=18"])
+        inputs.extend(["-f", "lavfi", "-i", "color=c=#0b0f17:s=1080x1920:r=30:d=18"])
         bg_chain = "[0:v]copy[bg];"
 
     for sc in scenes:
         inputs.extend(["-loop", "1", "-t", "18", "-i", str(sc)])
 
     if has_product and not has_wan:
-        # 4번 입력: 실제 제품 사진 920x660 부드러운 줌인(Ken Burns)
+        # 풀폭(1080x1020) 제품 쇼케이스: 3단계 시네마틱 카메라 컷 (와이드 줌인 -> 디테일 팬 -> 풀아웃)
         inputs.extend(["-i", str(product_img)])
         prod_chain = (
-            "[4:v]scale=1380:990:force_original_aspect_ratio=increase,crop=1380:990,"
-            "zoompan=z='min(zoom+0.00045,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=540:s=920x660:fps=30[prod];"
-            "[bg][prod]overlay=80:340[base];"
+            "[4:v]scale=1620:1530:force_original_aspect_ratio=increase,crop=1620:1530,split=3[p1][p2][p3];"
+            "[p1]zoompan=z='min(1.0+on*0.0008,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=150:s=1080x1020:fps=30[c1];"
+            "[p2]zoompan=z='1.32':x='iw*0.18+on*0.8':y='ih*0.24':d=165:s=1080x1020:fps=30[c2];"
+            "[p3]zoompan=z='max(1.18-on*0.0008,1.02)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=225:s=1080x1020:fps=30[c3];"
+            "[c1][c2][c3]concat=n=3:v=1:a=0[prod];"
+            "[bg][prod]overlay=0:320[base];"
         )
         audio_idx = 5
     else:
@@ -535,15 +547,15 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     else:
         inputs.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"])
 
+    # 세련된 4px 헤어라인 진행바 + 3단계 에디토리얼 오버레이 + CapCut 스타일 외곽선 자막
     filter_complex = (
         f"{bg_chain}"
         f"{prod_chain}"
-        f"[base][1:v]overlay=0:0:enable='lt(t,4.5)'[v1];"
-        f"[v1][2:v]overlay=0:0:enable='between(t,4.5,10.5)'[v2];"
+        f"[base][1:v]overlay=0:0:enable='lt(t,5.0)'[v1];"
+        f"[v1][2:v]overlay=0:0:enable='between(t,5.0,10.5)'[v2];"
         f"[v2][3:v]overlay=0:0:enable='gte(t,10.5)'[v3];"
-        f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=14:color=#10b981@0.95:t=fill,"
-        f"drawbox=x=90:y=1585:w='900*(0.35+0.65*abs(sin(t*2.4)))':h=6:color=#38bdf8@0.85:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=16,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=56'[vout]"
+        f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=5:color=#34d399@0.9:t=fill,"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=19,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=52'[vout]"
     )
 
     duration_flags = ["-shortest"] if has_tts else ["-t", "15"]
