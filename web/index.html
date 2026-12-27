@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>APEX CPA AI 마케팅 사무실 (Rust Edition)</title>
+  <title>APEX AI 마케팅 사무실</title>
   <style>
     :root {
-      --bg: #0f1419;
-      --surface: #161d24;
-      --surface-2: #1c252e;
-      --border: #2a3542;
-      --text: #e6edf3;
+      --bg: #0b0f14;
+      --surface: #131922;
+      --surface-2: #1a222d;
+      --border: #263140;
+      --text: #eef2f6;
       --muted: #8b9bb0;
       --primary: #3b82f6;
       --primary-hover: #2563eb;
@@ -28,23 +28,27 @@
       font-size: 14px;
       line-height: 1.5;
     }
-    .container { max-width: 1320px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .container { max-width: 1240px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
     .subcard { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-    .office-layout { display: grid; grid-template-columns: 1.8fr 1.2fr; gap: 16px; }
-    .pipeline-grid { display: grid; grid-template-columns: repeat(6, minmax(170px, 1fr)); gap: 10px; overflow-x: auto; }
-    @media (max-width: 960px) { .office-layout { grid-template-columns: 1fr; } }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .split { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
+    .pipeline-grid { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 8px; overflow-x: auto; }
+    @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+
     button, select, input, textarea {
       font-family: inherit; font-size: 12px; color: var(--text);
-      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
     }
-    button { cursor: pointer; font-weight: 600; transition: 0.15s ease; }
+    input, textarea, select { width: 100%; }
+    button { width: auto; cursor: pointer; font-weight: 600; transition: 0.15s ease; white-space: nowrap; }
     button:hover { border-color: var(--primary); }
     button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
     button.primary:hover { background: var(--primary-hover); }
+    button.success { background: var(--success); border-color: var(--success); color: #052e16; }
+
     .badge {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -52,373 +56,350 @@
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
     .dot.paused { background: var(--warning); }
-    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; overflow-x: auto; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; }
+    .tab-btn { padding: 10px 16px; font-size: 13px; border-radius: 10px; }
     .tab-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
     .hidden { display: none !important; }
     .muted { color: var(--muted); font-size: 12px; }
     .kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
-    .staff-card { text-align: left; width: 100%; display: flex; flex-direction: column; gap: 8px; }
-    .staff-card.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+    .tag.on { border-color: rgba(16,185,129,0.5); color: #6ee7b7; background: rgba(16,185,129,0.12); }
+
+    .staff-mini { text-align: left; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; }
+    .staff-mini.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+
     .status-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
     .st-in_progress { background: rgba(59,130,246,0.18); color: #93c5fd; }
+    .st-ready_to_publish { background: rgba(16,185,129,0.18); color: #6ee7b7; }
     .st-pending_qa { background: rgba(245,158,11,0.18); color: #fcd34d; }
-    .st-published { background: rgba(16,185,129,0.18); color: #6ee7b7; }
+    .st-published, .st-demo_complete { background: rgba(16,185,129,0.18); color: #6ee7b7; }
     .st-rejected { background: rgba(239,68,68,0.18); color: #fca5a5; }
-    .log-box { background: #0b0f14; border: 1px solid var(--border); border-radius: 8px; padding: 12px; max-height: 440px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+    .log-box { background: #080b10; border: 1px solid var(--border); border-radius: 8px; padding: 10px; max-height: 220px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
     .log-line { margin-bottom: 4px; }
     .tone-success { color: #6ee7b7; }
     .tone-warn { color: #fcd34d; }
     .tone-error { color: #fca5a5; }
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.68); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
     .modal-card { max-width: 440px; width: 100%; }
-    textarea, input { width: 100%; }
     .auth-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .auth-box { max-width: 420px; width: 100%; text-align: center; display: flex; flex-direction: column; gap: 14px; }
     .error-banner { background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 12px; text-align: left; }
-    .card-preview img { width: 100%; height: auto; border-radius: 8px; display: block; }
+    .card-preview svg { width: 100%; height: auto; border-radius: 8px; display: block; }
+    details.step-box { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    details.step-box summary { cursor: pointer; font-weight: 700; font-size: 14px; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+    details.step-box[open] summary { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
   </style>
 </head>
 <body>
   <!-- Google 로그인 화면 -->
   <div id="auth-view" class="auth-screen">
     <div class="card auth-box">
-      <div style="font-size: 32px;">🏢</div>
-      <h1 style="margin:0; font-size: 20px;">APEX CPA AI 마케팅 사무실</h1>
-      <p class="muted" style="margin:0;">대표자 전용 비공개 오피스입니다. 본인 Google 계정으로 로그인하면 AI 직원들과 실시간 프로세서에 접속합니다.</p>
-      <div id="auth-error" class="error-banner hidden"></div>
-      <button id="btn-google-login" class="primary" style="padding: 10px 16px; font-size: 13px;">
+      <div style="font-size: 34px;">🏢</div>
+      <h1 style="margin:0; font-size: 20px;">APEX AI 수익화 사무실</h1>
+      <p class="muted" style="margin:0;">대표자 본인 Google 계정으로 로그인하면 11명의 AI 직원이 24시간 수익 파이프라인을 운영합니다.</p>
+      <div id="auth-error" class="error-banner hidden" role="alert"></div>
+      <button id="btn-google-login" class="primary" style="padding: 11px 16px; font-size: 13px; width:100%;">
         🔐 Google 계정으로 로그인
       </button>
-      <button id="btn-google-logout-pre" class="hidden">다른 계정으로 전환 (로그아웃)</button>
+      <button id="btn-google-logout-pre" class="hidden" style="width:100%;">다른 계정으로 전환 (로그아웃)</button>
     </div>
   </div>
 
-  <!-- 메인 오피스 대시보드 -->
+  <!-- 메인 대시보드 -->
   <div id="app-view" class="container hidden">
+    <!-- 심플 헤더 -->
     <header class="card row">
       <div>
-        <div class="row" style="justify-content: flex-start; gap: 10px;">
-          <h1 style="margin:0; font-size: 18px;">APEX CPA AI 마케팅 사무실 <span class="tag">Rust + Cloud Run</span></h1>
-          <span class="badge">
-            <span id="engine-dot" class="dot"></span>
-            <span id="engine-text">프로세서 가동 중</span>
-          </span>
+        <div class="row" style="justify-content:flex-start; gap:10px;">
+          <h1 style="margin:0; font-size: 18px;">APEX AI 사무실</h1>
+          <span class="badge"><span id="engine-dot" class="dot"></span><span id="engine-text">가동 중</span></span>
+          <span id="user-email-badge" class="tag"></span>
         </div>
-        <div class="muted" style="margin-top:4px;">사장(CEO) · 오퍼 탐색 → 카피 → 미디어(카드뉴스/숏폼) → 트래킹 → 규정 검수 → 실발행</div>
+        <div class="muted" style="margin-top:3px;">트렌드 수집 → AI 카피 · 카드뉴스 · 숏폼 → 규정 검수 → 자동 발행 · 수익 학습</div>
       </div>
 
       <div class="row" style="gap:8px;">
-        <span id="user-email-badge" class="tag"></span>
         <button id="btn-autopilot" class="primary">⚡ 완전 무인 모드: OFF</button>
+        <button id="btn-inject">+ 오퍼 투입</button>
         <button id="btn-toggle">⏸ 일시정지</button>
-        <button id="btn-inject">+ 새 CPA 오퍼 투입</button>
-        <button id="btn-open-hire">+ AI 직원 채용</button>
-        <label class="muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-          <input id="chk-manual" type="checkbox" style="width:auto;" /> 수동 검수 승인
-        </label>
-        <select id="sel-speed">
-          <option value="1800">1x 속도</option>
-          <option value="1100" selected>2x 속도</option>
-          <option value="450">4x 속도</option>
-        </select>
         <button id="btn-logout">로그아웃</button>
       </div>
     </header>
 
     <div id="app-error" class="error-banner hidden" role="alert"></div>
 
+    <!-- 핵심 KPI 4칸 -->
     <section class="grid-4">
       <div class="card">
-        <div class="muted">가동 중 AI 직원</div>
-        <div id="kpi-staff" class="kpi-val">0명</div>
-        <div class="muted">사장 · 실무 · 미디어 · 검수</div>
+        <div class="muted">확정 실수익 / 실전환</div>
+        <div id="kpi-real-rev" class="kpi-val" style="color: var(--success);">₩0</div>
+        <div id="kpi-real-clicks" class="muted">실제 클릭 0 · 전환 0건</div>
       </div>
       <div class="card">
-        <div class="muted">파이프라인 · 미디어 생성</div>
-        <div id="kpi-active" class="kpi-val">0건</div>
-        <div id="kpi-media" class="muted">카드뉴스/숏폼 0건 생성</div>
+        <div class="muted">오늘 자동 발행 현황</div>
+        <div id="kpi-published" class="kpi-val">0건</div>
+        <div id="kpi-qa-rate" class="muted">외부 전송 0건 · 대기 0건</div>
       </div>
       <div class="card">
-        <div class="muted">외부 전송 캠페인</div>
-        <div id="kpi-published" class="kpi-val" style="color: var(--success);">0건</div>
-        <div id="kpi-qa-rate" class="muted">검수 통과율 100%</div>
+        <div class="muted">AI 직원 & 1위 승자 앵글</div>
+        <div id="kpi-staff" class="kpi-val">11명</div>
+        <div id="kpi-top-angle" class="muted">학습 데이터 수집 중</div>
       </div>
       <div class="card">
-        <div class="muted">누적 예상 수익 (시뮬레이션)</div>
-        <div id="kpi-revenue" class="kpi-val" style="color: var(--link);">₩0</div>
-        <div id="kpi-clicks" class="muted">예상 유입 0 클릭</div>
+        <div class="muted">연결된 수익 · 발행 채널</div>
+        <div id="kpi-conn-tags" style="display:flex; flex-wrap:wrap; gap:5px; margin-top:8px;"></div>
       </div>
     </section>
 
+    <!-- 직관적인 3대 메인 탭 -->
     <nav class="tabs">
-      <button class="tab-btn active" data-tab="office">🏢 AI 사무실 & 조직도</button>
-      <button class="tab-btn" data-tab="pipeline">⚙️ 6단계 프로세서 보드</button>
-      <button class="tab-btn" data-tab="qa">🛡️ 검수·미디어·발행 데스크 <span id="qa-badge" class="tag hidden">0</span></button>
-      <button class="tab-btn" data-tab="evolve">🧬 AI 진화·글로벌</button>
-      <button class="tab-btn" data-tab="auto">🤖 무인 자동화 (수집·예약)</button>
-      <button class="tab-btn" data-tab="publish">📡 실발행 채널 설정</button>
-      <button class="tab-btn" data-tab="logs">📟 실시간 협업 로그</button>
+      <button class="tab-btn active" data-tab="home">📊 수익 & AI 사무실</button>
+      <button class="tab-btn" data-tab="desk">🛡️ 콘텐츠 · 검수 · 미디어 <span id="qa-badge" class="tag hidden">0</span></button>
+      <button class="tab-btn" data-tab="setup">⚙️ 자동화 & 채널 설정</button>
     </nav>
 
-    <!-- TAB 1: 오피스 -->
-    <section id="tab-office" class="tab-panel office-layout">
-      <div style="display:flex; flex-direction:column; gap:16px;">
-        <div class="card">
-          <div class="row" style="margin-bottom:10px;">
-            <strong>사장실 (Executive Command)</strong>
-            <span class="muted">전략 수립 · ROI 총괄</span>
-          </div>
-          <div id="ceo-slot"></div>
+    <!-- TAB 1: 수익 & AI 사무실 (한눈에 보는 홈) -->
+    <section id="tab-home" class="tab-panel" style="display:flex; flex-direction:column; gap:14px;">
+      <!-- 6단계 실시간 파이프라인 -->
+      <div class="card">
+        <div class="row" style="margin-bottom:10px;">
+          <strong>실시간 6단계 작업 흐름</strong>
+          <span class="muted">카드를 클릭하면 상세 원고·카드뉴스로 이동합니다</span>
         </div>
-        <div class="card">
-          <div class="row" style="margin-bottom:10px;">
-            <strong>전문 마케팅 실무팀 · 미디어팀 · 검수·발행팀</strong>
-            <span class="muted">직원을 클릭해 지침을 수정하세요</span>
+        <div id="pipeline-columns" class="pipeline-grid"></div>
+      </div>
+
+      <div class="split">
+        <!-- 좌측: AI 직원 11명 & 실시간 로그 -->
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div class="card">
+            <div class="row" style="margin-bottom:10px;">
+              <strong>AI 직원 조직도 (<span id="staff-count-lbl">11</span>명)</strong>
+              <button id="btn-open-hire">+ 직원 추가</button>
+            </div>
+            <div id="staff-grid" class="grid-2" style="gap:8px;"></div>
           </div>
-          <div id="staff-grid" class="grid-2"></div>
+
+          <div class="card">
+            <div class="row" style="margin-bottom:8px;">
+              <strong>실시간 협업 로그</strong>
+              <button id="btn-clear-logs">비우기</button>
+            </div>
+            <div id="log-stream" class="log-box"></div>
+          </div>
+        </div>
+
+        <!-- 우측: 승자 앵글 & 트렌드 & 선택된 직원 지침 -->
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="row">
+              <strong>🏆 AI 자가 진화 (승자 앵글)</strong>
+              <span class="muted">Bandit 자동 학습</span>
+            </div>
+            <div id="angle-table" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="row">
+              <strong>🔥 글로벌 실시간 트렌드</strong>
+              <div class="row" style="gap:6px;">
+                <select id="trend-geo" style="width:auto; padding:5px 8px;">
+                  <option value="GLOBAL" selected>🌍 US+KR</option>
+                  <option value="US">🇺🇸 US</option>
+                  <option value="KR">🇰🇷 KR</option>
+                  <option value="JP">🇯🇵 JP</option>
+                  <option value="GB">🇬🇧 GB</option>
+                </select>
+                <button id="btn-refresh-trends" class="primary" style="padding:5px 10px;">수집</button>
+              </div>
+            </div>
+            <div id="trend-tags" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+          </div>
+
+          <div class="card">
+            <div id="staff-inspector"></div>
+          </div>
         </div>
       </div>
-      <aside class="card" style="height:fit-content;">
-        <div id="staff-inspector"></div>
-      </aside>
     </section>
 
-    <!-- TAB 2: 파이프라인 -->
-    <section id="tab-pipeline" class="tab-panel card hidden">
-      <div style="margin-bottom:12px;">
-        <strong>CPA 자동화 6단계 프로세서</strong>
-        <div class="muted">Rust Tokio 백그라운드 엔진이 오퍼 발굴부터 미디어 제작, 검수, 외부 발행까지 처리합니다.</div>
-      </div>
-      <div id="pipeline-columns" class="pipeline-grid"></div>
-    </section>
-
-    <!-- TAB 3: 검수 & 미디어 & 발행 데스크 -->
-    <section id="tab-qa" class="tab-panel office-layout hidden">
+    <!-- TAB 2: 콘텐츠 · 검수 · 미디어 -->
+    <section id="tab-desk" class="tab-panel split hidden">
       <div class="card">
         <div class="row" style="margin-bottom:12px;">
-          <strong>윤검수(QA & 발행 담당) 작업 큐</strong>
+          <strong>생성된 콘텐츠 & 발행 큐</strong>
           <div class="row" style="gap:6px;">
-            <button class="qa-filter active" data-filter="all">전체</button>
-            <button class="qa-filter" data-filter="pending_qa">승인 대기</button>
-            <button class="qa-filter" data-filter="delivery">외부 전송 결과</button>
-            <button class="qa-filter" data-filter="rejected">반려됨</button>
+            <button class="qa-filter primary" data-filter="all">전체</button>
+            <button class="qa-filter" data-filter="pending_qa">승인대기</button>
+            <button class="qa-filter" data-filter="published">발행됨</button>
+            <button class="qa-filter" data-filter="rejected">반려</button>
           </div>
         </div>
         <div id="qa-list" style="display:flex; flex-direction:column; gap:8px;"></div>
       </div>
       <aside class="card" style="height:fit-content;">
-        <strong style="display:block; margin-bottom:10px;">검수 상세 · 카드뉴스 · 숏폼 대본</strong>
-        <div id="qa-detail" class="muted">캠페인을 선택하세요.</div>
+        <strong style="display:block; margin-bottom:10px;">원고 · 카드뉴스 · 숏폼 번들</strong>
+        <div id="qa-detail" class="muted">왼쪽 목록에서 캠페인을 선택하세요.</div>
       </aside>
     </section>
 
-    <!-- TAB 4: 실발행 채널 설정 -->
-    <section id="tab-publish" class="tab-panel card hidden">
-      <div style="max-width: 680px; display:flex; flex-direction:column; gap:16px;">
-        <div>
-          <strong style="font-size:15px;">실제 외부 발행 채널 연동 (텔레그램 & Webhook)</strong>
-          <div class="muted">윤검수가 검수를 통과시키는 즉시 아래 설정된 채널로 실제 HTTP 발송이 실행됩니다.</div>
-        </div>
-        <form id="publish-form" style="display:flex; flex-direction:column; gap:14px;">
-          <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+    <!-- TAB 3: 자동화 & 채널 설정 (3단계 통합 아코디언) -->
+    <section id="tab-setup" class="tab-panel hidden" style="max-width:780px; width:100%; margin:0 auto; display:flex; flex-direction:column; gap:12px;">
+      <!-- STEP 1: 오퍼 수집원 -->
+      <details class="step-box" open>
+        <summary>
+          <span>STEP 1. 수익 상품 자동 수집 (쿠팡 API · 구글 시트 · 스케줄)</span>
+          <span id="step1-badge" class="tag">대기</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <form id="coupang-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
             <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="pub-tg-enabled" type="checkbox" style="width:auto;" />
-              <strong>1. 텔레그램 채널 자동 발행 (무료)</strong>
+              <input id="cp-enabled" type="checkbox" style="width:auto;" />
+              <strong>🛒 쿠팡 파트너스 오픈 API (링크 복사 없이 자동 수집)</strong>
             </label>
-            <div class="muted">BotFather에서 발급받은 봇 토큰과 채널 ID(예: @my_cpa_channel 또는 -100...)를 입력하세요.</div>
-            <input id="pub-tg-token" type="password" placeholder="Telegram Bot Token (변경 시에만 입력)" />
-            <input id="pub-tg-chat" placeholder="Telegram Chat ID (예: @my_channel)" />
-            <div id="pub-tg-status" class="muted"></div>
-          </div>
-
-          <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="pub-wp-enabled" type="checkbox" style="width:auto;" />
-              <strong>2. 워드프레스(WordPress) 블로그 자동 발행 (검색 유입용)</strong>
-            </label>
-            <div class="muted">워드프레스 관리자 → 사용자 → 프로필 → '애플리케이션 비밀번호'를 발급해 입력하세요.</div>
-            <input id="pub-wp-url" placeholder="사이트 주소 (예: https://myblog.com)" />
-            <input id="pub-wp-user" placeholder="워드프레스 사용자 아이디 (예: admin)" />
-            <input id="pub-wp-pass" type="password" placeholder="애플리케이션 비밀번호 (변경 시에만 입력)" />
-            <select id="pub-wp-status">
-              <option value="publish">즉시 공개 발행 (publish)</option>
-              <option value="draft">임시글로 저장 (draft)</option>
-            </select>
-            <div id="pub-wp-status-msg" class="muted"></div>
-          </div>
-
-          <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <label class="row" style="justify-content:flex-start; cursor:pointer;">
-              <input id="pub-wh-enabled" type="checkbox" style="width:auto;" />
-              <strong>3. 범용 Webhook 연동 (n8n / Make / 내 PC 숏폼 워커)</strong>
-            </label>
-            <div class="muted">검수 통과된 원고, Sub-ID 링크, 숏폼 대본, SRT 자막 JSON을 지정한 URL로 POST 전송합니다.</div>
-            <input id="pub-wh-url" placeholder="https://your-n8n-or-pc-tunnel.example.com/webhook/cpa" />
-          </div>
-
-          <div class="row" style="justify-content:flex-start;">
-            <button type="submit" class="primary">발행 채널 설정 저장</button>
-            <button type="button" id="btn-test-publish">🚀 테스트 메시지 1건 즉시 발송</button>
-          </div>
-          <div id="pub-save-msg" class="muted"></div>
-        </form>
-
-        <div class="subcard" style="display:flex; flex-direction:column; gap:10px;">
-          <div>
-            <strong>🛡️ 수익용 다계정 풀 (개인 계정 보호 · 정지 분산)</strong>
-            <div class="muted">개인 본계정 대신 수익 전용 계정(텔레그램/워드프레스/유튜브 브랜드 채널 등)을 여러 개 등록해 일일 상한선을 분산 관리합니다.</div>
-          </div>
-          <form id="pool-form" class="grid-2" style="gap:8px;">
-            <input id="pool-label" required placeholder="계정 별칭 (예: 수익용 텔레그램 #2)" />
-            <select id="pool-platform">
-              <option value="telegram">Telegram 채널</option>
-              <option value="wordpress">WordPress 블로그</option>
-              <option value="webhook">Webhook / YouTube 워커</option>
-            </select>
-            <input id="pool-target" required placeholder="대상 (@채널ID 또는 사이트/웹훅 URL)" />
-            <input id="pool-limit" type="number" min="1" max="50" value="3" placeholder="일일 상한선 (기본 3건)" />
-            <input id="pool-user" placeholder="아이디 (워드프레스인 경우)" />
-            <input id="pool-secret" type="password" placeholder="토큰 / 앱 비밀번호 (서버 격리 저장)" />
-            <button type="submit" class="primary" style="grid-column: span 2;">+ 수익용 계정 풀에 추가</button>
+            <div class="grid-2">
+              <input id="cp-access" type="password" placeholder="Access Key (변경 시만 입력)" />
+              <input id="cp-secret" type="password" placeholder="Secret Key (변경 시만 입력)" />
+            </div>
+            <div class="row" style="justify-content:flex-start; gap:8px;">
+              <button type="submit" class="primary">쿠팡 키 저장</button>
+              <button type="button" id="btn-coupang-pull">⚡ 지금 1건 가져오기</button>
+              <span id="cp-status" class="muted"></span>
+            </div>
           </form>
-          <div id="pool-list" style="display:flex; flex-direction:column; gap:6px;"></div>
-        </div>
-      </div>
-    </section>
 
-    <!-- TAB: 무인 자동화 (Google Sheets 수집 + 예약 발행) -->
-    <section id="tab-auto" class="tab-panel card hidden">
-      <div style="max-width: 680px; display:flex; flex-direction:column; gap:16px;">
-        <div>
-          <strong style="font-size:15px;">🤖 완전 무인 자동화 (오퍼 자동 수집 + N시간마다 예약 발행)</strong>
-          <div class="muted">구글 시트(웹에 게시 CSV)에 상품명,카테고리,단가,제휴링크를 모아두면 서탐색이 정해진 간격으로 1건씩 꺼내 자동 발행합니다.</div>
-        </div>
-        <form id="auto-form" style="display:flex; flex-direction:column; gap:12px;">
-          <div class="subcard" style="display:flex; flex-direction:column; gap:10px;">
+          <form id="auto-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
             <label class="row" style="justify-content:flex-start; cursor:pointer;">
               <input id="auto-enabled" type="checkbox" style="width:auto;" />
-              <strong>무인 자동 수집·발행 스케줄러 켜기</strong>
+              <strong>📄 Google Sheets CSV 자동 수집 & 예약 스케줄</strong>
             </label>
-            <div>
-              <div class="muted" style="margin-bottom:4px;">Google Sheets에 게시한 CSV 주소</div>
-              <input id="auto-feed-url" placeholder="https://docs.google.com/spreadsheets/d/.../pub?output=csv" />
-              <div class="muted" style="margin-top:4px;">시트 열 순서: <code>상품명, 카테고리, 단가, 제휴링크URL</code> (구글 시트 → 파일 → 공유 → 웹에 게시 → CSV)</div>
-            </div>
+            <input id="auto-feed-url" placeholder="https://docs.google.com/spreadsheets/d/.../pub?output=csv" />
             <div class="grid-2">
-              <div>
-                <div class="muted" style="margin-bottom:4px;">하루 최대 외부 전송 캠페인 수 (한국 시간)</div>
-                <input id="auto-daily-limit" type="number" min="1" max="50" value="3" />
-              </div>
-              <div>
-                <div class="muted" style="margin-bottom:4px;">시트 수집 간격 (분)</div>
-                <input id="auto-interval" type="number" min="1" max="1440" value="240" />
-              </div>
+              <label class="muted">하루 최대 발행 건수
+                <input id="auto-daily-limit" type="number" min="1" max="50" value="3" style="margin-top:4px;" />
+              </label>
+              <label class="muted">수집 간격 (분)
+                <input id="auto-interval" type="number" min="1" max="1440" value="240" style="margin-top:4px;" />
+              </label>
             </div>
-            <div id="auto-status-msg" class="muted"></div>
-          </div>
-          <div class="row" style="justify-content:flex-start;">
-            <button type="submit" class="primary">무인 자동화 설정 저장</button>
-            <button type="button" id="btn-auto-run-now">⚡ 지금 시트에서 1건 즉시 가져오기</button>
-          </div>
-          <div id="auto-save-msg" class="muted"></div>
-        </form>
+            <div class="row" style="justify-content:flex-start; gap:8px;">
+              <button type="submit" class="primary">스케줄 저장</button>
+              <button type="button" id="btn-auto-run-now">⚡ 시트에서 1건 가져오기</button>
+              <span id="auto-status-msg" class="muted"></span>
+            </div>
+            <div id="auto-save-msg" class="muted"></div>
+          </form>
+        </div>
+      </details>
 
-        <form id="coupang-form" class="subcard" style="display:flex; flex-direction:column; gap:10px;">
-          <label class="row" style="justify-content:flex-start; cursor:pointer;">
-            <input id="cp-enabled" type="checkbox" style="width:auto;" />
-            <strong>🛒 쿠팡 파트너스 오픈 API 완전 자동 수집 (링크 복사 불필요)</strong>
-          </label>
-          <div class="muted">쿠팡 파트너스 → 추가기능 → 파트너스 API에서 발급받은 Access Key / Secret Key를 입력하면 오늘의 골드박스 특가 상품과 내 제휴 링크를 자동 수집합니다.</div>
-          <div class="grid-2">
-            <input id="cp-access" type="password" placeholder="Coupang Access Key (변경 시에만 입력)" />
-            <input id="cp-secret" type="password" placeholder="Coupang Secret Key (변경 시에만 입력)" />
-          </div>
-          <div class="row" style="justify-content:flex-start; gap:8px;">
-            <button type="submit" class="primary">쿠팡 API 설정 저장</button>
-            <button type="button" id="btn-coupang-pull">⚡ 지금 쿠팡 특가 1건 자동 가져오기</button>
-          </div>
-          <div id="cp-status" class="muted"></div>
-        </form>
-      </div>
-    </section>
+      <!-- STEP 2: AI 카피 & 엔진 옵션 -->
+      <details class="step-box">
+        <summary>
+          <span>STEP 2. AI 카피 고도화 & 검수/속도 옵션</span>
+          <span id="step2-badge" class="tag">기본 무료 엔진</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <form id="gemini-form" class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+            <label class="row" style="justify-content:flex-start; cursor:pointer;">
+              <input id="gem-enabled" type="checkbox" style="width:auto;" />
+              <strong>✨ Gemini 2.5 Flash 카피 고도화 (선택 · 일일 한도 보호)</strong>
+            </label>
+            <div class="grid-2">
+              <input id="gem-key" type="password" placeholder="Gemini API Key (서버 내부 격리 저장)" />
+              <input id="gem-limit" type="number" min="1" max="200" value="30" placeholder="일일 최대 호출" />
+            </div>
+            <div class="row" style="justify-content:flex-start; gap:8px;">
+              <button type="submit" class="primary">Gemini 저장</button>
+              <span id="gem-status" class="muted"></span>
+            </div>
+          </form>
 
-    <!-- TAB: AI 자가 진화 & 글로벌 트렌드 -->
-    <section id="tab-evolve" class="tab-panel card hidden">
-      <div style="display:flex; flex-direction:column; gap:16px;">
-        <div class="row">
-          <div>
-            <strong style="font-size:15px;">🧬 AI 자가 진화 엔진 (Multi-Armed Bandit) & 글로벌 트렌드</strong>
-            <div class="muted">실제 브릿지 퍼널(/go/:id) 클릭 및 S2S Postback 전환 데이터를 학습해 승자 심리 앵글 비중을 자동 확대합니다.</div>
-          </div>
-          <div class="row" style="gap:8px;">
-            <select id="trend-geo">
-              <option value="GLOBAL" selected>🌍 글로벌 (US + KR)</option>
-              <option value="US">🇺🇸 미국 (US)</option>
-              <option value="KR">🇰🇷 한국 (KR)</option>
-              <option value="JP">🇯🇵 일본 (JP)</option>
-              <option value="GB">🇬🇧 영국 (GB)</option>
+          <div class="subcard row">
+            <label class="row" style="justify-content:flex-start; cursor:pointer;">
+              <input id="chk-manual" type="checkbox" style="width:auto;" />
+              <span>수동 검수 승인 모드 (체크 시 발행 전 직접 승인)</span>
+            </label>
+            <select id="sel-speed" style="width:auto;">
+              <option value="1800">처리 속도 1x</option>
+              <option value="1100" selected>처리 속도 2x</option>
+              <option value="450">처리 속도 4x</option>
             </select>
-            <button id="btn-refresh-trends" class="primary">🔥 실시간 트렌드 수집</button>
           </div>
         </div>
+      </details>
 
-        <div class="grid-4">
-          <div class="subcard">
-            <div class="muted">실제 방문자 클릭 (/go/:id/out)</div>
-            <div id="ev-clicks" class="kpi-val">0</div>
-          </div>
-          <div class="subcard">
-            <div class="muted">실제 S2S 전환 (/postback)</div>
-            <div id="ev-conv" class="kpi-val" style="color: var(--success);">0</div>
-          </div>
-          <div class="subcard">
-            <div class="muted">확정 실수익</div>
-            <div id="ev-rev" class="kpi-val" style="color: var(--link);">₩0</div>
-          </div>
-          <div class="subcard">
-            <div class="muted">수집된 글로벌 트렌드</div>
-            <div id="ev-trends-count" class="kpi-val">0개</div>
-          </div>
-        </div>
+      <!-- STEP 3: 발행 채널 & 다계정 풀 -->
+      <details class="step-box">
+        <summary>
+          <span>STEP 3. 자동 발행 채널 연결 (텔레그램 · 워드프레스 · 다계정 풀)</span>
+          <span id="step3-badge" class="tag">설정 필요</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <form id="publish-form" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="pub-tg-enabled" type="checkbox" style="width:auto;" />
+                <strong>1. 텔레그램 채널</strong>
+              </label>
+              <div class="grid-2">
+                <input id="pub-tg-token" type="password" placeholder="Bot Token (변경 시만 입력)" />
+                <input id="pub-tg-chat" placeholder="Chat ID (예: @myrichcpa_news)" />
+              </div>
+              <div id="pub-tg-status" class="muted"></div>
+            </div>
 
-        <div class="grid-2">
+            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="pub-wp-enabled" type="checkbox" style="width:auto;" />
+                <strong>2. 워드프레스 블로그</strong>
+              </label>
+              <div class="grid-2">
+                <input id="pub-wp-url" placeholder="https://myblog.com" />
+                <input id="pub-wp-user" placeholder="관리자 아이디" />
+                <input id="pub-wp-pass" type="password" placeholder="애플리케이션 비밀번호" />
+                <select id="pub-wp-status">
+                  <option value="publish">즉시 공개 (publish)</option>
+                  <option value="draft">임시글 (draft)</option>
+                </select>
+              </div>
+              <div id="pub-wp-status-msg" class="muted"></div>
+            </div>
+
+            <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
+              <label class="row" style="justify-content:flex-start; cursor:pointer;">
+                <input id="pub-wh-enabled" type="checkbox" style="width:auto;" />
+                <strong>3. 범용 Webhook (PC 숏폼 워커 / n8n)</strong>
+              </label>
+              <input id="pub-wh-url" placeholder="https://..." />
+            </div>
+
+            <div class="row" style="justify-content:flex-start;">
+              <button type="submit" class="primary">발행 채널 저장</button>
+              <button type="button" id="btn-test-publish">🚀 테스트 메시지 1건 발송</button>
+            </div>
+            <div id="pub-save-msg" class="muted"></div>
+          </form>
+
           <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <strong>🏆 심리 앵글별 실시간 진화 스코어</strong>
-            <div id="angle-table" style="display:flex; flex-direction:column; gap:6px;"></div>
-          </div>
-          <div class="subcard" style="display:flex; flex-direction:column; gap:8px;">
-            <strong>🔥 현재 수집된 실시간 트렌드 키워드</strong>
-            <div id="trend-tags" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
-            <div class="muted" style="margin-top:8px;">S2S Postback URL (CPA 네트워크에 등록):<br><code>/postback?subid={sub_id}&payout={payout}</code></div>
+            <strong>🛡️ 수익용 다계정 풀 (정지 분산 · 개인계정 분리)</strong>
+            <form id="pool-form" class="grid-2" style="gap:8px;">
+              <input id="pool-label" required placeholder="별칭 (예: 수익용 텔레그램 #2)" />
+              <select id="pool-platform">
+                <option value="telegram">Telegram</option>
+                <option value="wordpress">WordPress</option>
+                <option value="webhook">Webhook / YouTube</option>
+              </select>
+              <input id="pool-target" required placeholder="대상 (@채널ID 또는 URL)" />
+              <input id="pool-limit" type="number" min="1" max="50" value="3" placeholder="일일 상한" />
+              <input id="pool-user" placeholder="아이디 (WP용)" />
+              <input id="pool-secret" type="password" placeholder="토큰 / 앱 비밀번호" />
+              <button type="submit" class="primary" style="grid-column: span 2;">+ 수익용 계정 추가</button>
+            </form>
+            <div id="pool-list" style="display:flex; flex-direction:column; gap:6px;"></div>
           </div>
         </div>
-
-        <form id="gemini-form" class="subcard" style="display:flex; flex-direction:column; gap:10px;">
-          <label class="row" style="justify-content:flex-start; cursor:pointer;">
-            <input id="gem-enabled" type="checkbox" style="width:auto;" />
-            <strong>✨ Gemini 2.5 Flash 카피 고도화 (월 1만원 이하 예산 보호 모드)</strong>
-          </label>
-          <div class="muted">API 키는 서버 내부에만 암호화·격리 저장되며, 브라우저나 GitHub에는 절대 노출되지 않습니다.</div>
-          <div class="grid-2">
-            <input id="gem-key" type="password" placeholder="Google Gemini API Key (변경 시에만 입력)" />
-            <input id="gem-limit" type="number" min="1" max="200" value="30" placeholder="일일 최대 호출 횟수 (기본 30회)" />
-          </div>
-          <div class="row" style="justify-content:flex-start; gap:10px;">
-            <button type="submit" class="primary">Gemini 설정 저장</button>
-            <span id="gem-status" class="muted"></span>
-          </div>
-        </form>
-      </div>
-    </section>
-
-    <!-- TAB 5: 로그 -->
-    <section id="tab-logs" class="tab-panel card hidden">
-      <div class="row" style="margin-bottom:10px;">
-        <strong>사무실 내 AI 직원 협업 로그</strong>
-        <button id="btn-clear-logs">로그 비우기</button>
-      </div>
-      <div id="log-stream" class="log-box"></div>
+      </details>
     </section>
   </div>
 
@@ -429,18 +410,18 @@
         <strong>신규 AI 직원 채용</strong>
         <button type="button" id="btn-close-hire">✕</button>
       </div>
-      <input name="name" required placeholder="이름 (예: 이블로그)" />
-      <input name="role" required placeholder="직책 (예: 워드프레스 SEO 발행 AI)" />
+      <input name="name" required placeholder="이름 (예: 김릴스)" />
+      <input name="role" required placeholder="직책 (예: 인스타 릴스 최적화 AI)" />
       <select name="stage">
         <option value="0">1단계: 오퍼 탐색</option>
-        <option value="1">2단계: 카피/소재 제작</option>
+        <option value="1">2단계: 카피/소재</option>
         <option value="2">3단계: 미디어 제작</option>
-        <option value="3">4단계: 트래킹/브릿지 세팅</option>
-        <option value="4">5단계: 규정 검수 & 발행</option>
-        <option value="5">6단계: 성과 분석/최적화</option>
+        <option value="3">4단계: 트래킹 세팅</option>
+        <option value="4">5단계: 검수·발행</option>
+        <option value="5">6단계: 성과/리텐션</option>
       </select>
-      <input name="skills" required placeholder="특화 스킬 (쉼표 구분: 워드프레스 API, 키워드 태그)" />
-      <textarea name="system_prompt" rows="3" required placeholder="시스템 지침(프롬프트) 입력"></textarea>
+      <input name="skills" required placeholder="특화 스킬 (쉼표 구분)" />
+      <textarea name="system_prompt" rows="3" required placeholder="시스템 지침 입력"></textarea>
       <div class="row" style="justify-content:flex-end;">
         <button type="button" id="btn-cancel-hire">취소</button>
         <button type="submit" class="primary">채용 확정</button>
@@ -448,21 +429,20 @@
     </form>
   </div>
 
-  <!-- 실제 CPA 오퍼 투입 모달 -->
+  <!-- 오퍼 투입 모달 -->
   <div id="offer-modal" class="modal-backdrop hidden">
     <form id="offer-form" class="card modal-card" style="display:flex; flex-direction:column; gap:10px;">
       <div class="row">
-        <strong>실제 CPA 오퍼 투입</strong>
+        <strong>새 오퍼 투입</strong>
         <button type="button" id="btn-close-offer">✕</button>
       </div>
-      <div class="muted">쿠팡파트너스·리더스CPA 등에서 발급받은 본인 제휴 링크를 입력하면 실제 링크로 검수 및 발행됩니다.</div>
-      <input name="title" placeholder="상품/광고명 (예: 로보락 로봇청소기 특가)" />
-      <input name="category" placeholder="카테고리 (예: 커머스 / 금융 / 앱설치)" />
-      <input name="payout" type="number" min="1" step="1" placeholder="예상 단가(원) (예: 15000)" />
-      <input name="affiliate_url" placeholder="HTTPS 제휴 링크 URL" />
+      <input name="title" placeholder="상품/광고명" />
+      <input name="category" placeholder="카테고리 (커머스 / 금융 / 글로벌 등)" />
+      <input name="payout" type="number" placeholder="예상 단가(원)" />
+      <input name="affiliate_url" placeholder="본인 제휴 링크 URL" />
       <div class="row" style="justify-content:flex-end;">
-        <button type="button" id="btn-sample-offer">샘플 오퍼 투입</button>
-        <button type="submit" class="primary">내 오퍼 투입</button>
+        <button type="button" id="btn-sample-offer">샘플 테스트</button>
+        <button type="submit" class="primary">투입하기</button>
       </div>
     </form>
   </div>
@@ -473,52 +453,35 @@
 
     const STAGES = [
       { id: 0, title: '1. 오퍼 탐색', owner: '서탐색' },
-      { id: 1, title: '2. 카피/원고', owner: '강카피' },
-      { id: 2, title: '3. 미디어 제작', owner: '최미디어' },
-      { id: 3, title: '4. 트래킹 세팅', owner: '박세팅' },
+      { id: 1, title: '2. 카피·글로벌', owner: '강카피·오글로벌' },
+      { id: 2, title: '3. 미디어·쇼츠', owner: '최미디어·나쇼츠' },
+      { id: 3, title: '4. 트래킹', owner: '박세팅' },
       { id: 4, title: '5. 규정 검수', owner: '윤검수' },
-      { id: 5, title: '6. 발행 완료', owner: '윤검수·정데이터' }
+      { id: 5, title: '6. 발행 완료', owner: '윤검수·백리텐션' }
     ];
 
-    let auth = null;
-    let currentUser = null;
-    let pollTimer = null;
-    let appState = null;
-    let selectedStaffId = 'media';
-    let selectedCampaignId = null;
-    let cardPreview = null;
-    const promptDrafts = new Map();
-    let qaFilter = 'all';
+    let auth = null, currentUser = null, pollTimer = null, appState = null;
+    let selectedStaffId = 'qa', selectedCampaignId = null, lastRenderedCardId = null, qaFilter = 'all';
 
     function escapeHtml(value) {
-      return String(value ?? '').replace(/[&<>"']/g, char => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      })[char]);
+      return String(value ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
-
-    function showAppError(message) {
-      const error = document.getElementById('app-error');
-      error.textContent = message;
-      error.classList.toggle('hidden', !message);
-    }
-
-    window.addEventListener('unhandledrejection', event => {
-      showAppError(event.reason?.message || '요청 처리 중 오류가 발생했습니다.');
-    });
 
     async function apiFetch(path, opts = {}) {
-      if (!currentUser) throw new Error('Not signed in');
+      if (!currentUser) throw new Error('로그인이 필요합니다.');
       const token = await currentUser.getIdToken();
       const headers = { ...(opts.headers || {}), Authorization: `Bearer ${token}` };
       const res = await fetch(path, { ...opts, headers });
       if (res.status === 401 || res.status === 403) {
-        showAuthError('접근 권한이 없습니다. 설정된 관리자 Google 계정으로 로그인해 주세요.');
+        showAuthError('접근 권한이 없습니다. 대표자 본인 Google 계정으로 로그인해 주세요.');
         showView('auth');
         throw new Error(`Auth ${res.status}`);
       }
       if (!res.ok) {
-        const detail = await res.text();
-        throw new Error(detail || `요청 처리 실패 (HTTP ${res.status})`);
+        const msg = (await res.text()).trim();
+        throw new Error(msg || `요청 오류 (HTTP ${res.status})`);
       }
       return res;
     }
@@ -530,7 +493,13 @@
 
     function showAuthError(msg) {
       const el = document.getElementById('auth-error');
-      el.textContent = msg;
+      el.textContent = msg || '';
+      el.classList.toggle('hidden', !msg);
+    }
+
+    function showAppError(msg) {
+      const el = document.getElementById('app-error');
+      el.textContent = msg || '';
       el.classList.toggle('hidden', !msg);
     }
 
@@ -564,56 +533,52 @@
         document.getElementById('btn-google-logout-pre').classList.remove('hidden');
         try {
           await fetchState();
-          syncPublishForm();
+          syncSetupForms();
           document.getElementById('user-email-badge').textContent = user.email;
           showAuthError('');
           showView('app');
-          pollTimer = setInterval(() => {
-            fetchState().catch(error => showAppError(error.message));
-          }, 1500);
-        } catch (error) {
-          showAuthError(error.message);
-        }
+          pollTimer = setInterval(() => fetchState().catch(e => showAppError(e.message)), 1200);
+        } catch (e) { showAuthError(e.message); }
       });
     }
 
-    function syncPublishForm() {
+    function syncSetupForms() {
       if (!appState) return;
       const pc = appState.publish_config;
       document.getElementById('pub-tg-enabled').checked = pc.telegram_enabled;
       document.getElementById('pub-tg-chat').value = pc.telegram_chat_id || '';
-      document.getElementById('pub-tg-status').textContent = pc.telegram_bot_token_set ? '✅ 봇 토큰 설정됨' : '⚠️ 봇 토큰 미설정';
+      document.getElementById('pub-tg-status').textContent = pc.telegram_bot_token_set ? '✅ 봇 토큰 저장됨' : '⚠️ 봇 토큰 미설정';
       document.getElementById('pub-wp-enabled').checked = pc.wp_enabled;
       document.getElementById('pub-wp-url').value = pc.wp_site_url || '';
       document.getElementById('pub-wp-user').value = pc.wp_username || '';
-      document.getElementById('pub-wp-status').value = pc.wp_post_status || 'draft';
-      document.getElementById('pub-wp-status-msg').textContent = pc.wp_app_password_set ? '✅ 앱 비밀번호 설정됨' : '⚠️ 앱 비밀번호 미설정';
+      document.getElementById('pub-wp-status').value = pc.wp_post_status || 'publish';
+      document.getElementById('pub-wp-status-msg').textContent = pc.wp_app_password_set ? '✅ 앱 비밀번호 저장됨' : '⚠️ 미설정';
       document.getElementById('pub-wh-enabled').checked = pc.webhook_enabled;
       document.getElementById('pub-wh-url').value = pc.webhook_url || '';
+
       const ac = appState.auto_schedule;
-      if (ac) {
-        document.getElementById('auto-enabled').checked = ac.enabled;
-        document.getElementById('auto-feed-url').value = ac.feed_url || '';
-        document.getElementById('auto-daily-limit').value = ac.daily_limit;
-        document.getElementById('auto-interval').value = ac.interval_minutes;
-        document.getElementById('auto-status-msg').textContent = `상태: ${ac.last_feed_status} (오늘 ${ac.published_today}/${ac.daily_limit}건)`;
-      }
+      document.getElementById('auto-enabled').checked = ac.enabled;
+      document.getElementById('auto-feed-url').value = ac.feed_url || '';
+      document.getElementById('auto-daily-limit').value = ac.daily_limit;
+      document.getElementById('auto-interval').value = ac.interval_minutes;
+
       const gc = appState.gemini_config;
       if (gc) {
         document.getElementById('gem-enabled').checked = gc.enabled;
         document.getElementById('gem-limit').value = gc.daily_limit;
-        document.getElementById('gem-status').textContent = `${gc.key_set ? '✅ API 키 저장됨' : '⚠️ API 키 미설정'} · 오늘 ${gc.calls_today}/${gc.daily_limit}회 사용`;
+        document.getElementById('gem-status').textContent = `${gc.key_set ? '✅ 키 저장됨' : '⚠️ 미설정'} · 오늘 ${gc.calls_today}/${gc.daily_limit}회`;
       }
       const cp = appState.coupang_config;
       if (cp) {
         document.getElementById('cp-enabled').checked = cp.enabled;
-        document.getElementById('cp-status').textContent = `${cp.keys_set ? '✅ 쿠팡 API 키 저장됨' : '⚠️ API 키 미설정'} · 누적 수집 ${cp.fetched_count}건`;
+        document.getElementById('cp-status').textContent = `${cp.keys_set ? '✅ 키 저장됨' : '⚠️ 미설정'} · 누적 ${cp.fetched_count}건`;
       }
     }
 
     async function fetchState() {
       const res = await apiFetch('/api/state');
       appState = await res.json();
+      showAppError('');
       render();
     }
 
@@ -622,352 +587,228 @@
       const dot = document.getElementById('engine-dot');
       const txt = document.getElementById('engine-text');
       const btnToggle = document.getElementById('btn-toggle');
-      if (appState.running) {
-        dot.classList.remove('paused');
-        txt.textContent = '프로세서 가동 중';
-        btnToggle.textContent = '⏸ 일시정지';
-      } else {
-        dot.classList.add('paused');
-        txt.textContent = '일시정지됨';
-        btnToggle.textContent = '▶ 가동 재개';
-      }
+      dot.classList.toggle('paused', !appState.running);
+      txt.textContent = appState.running ? '가동 중' : '일시정지';
+      btnToggle.textContent = appState.running ? '⏸ 일시정지' : '▶ 재개';
       document.getElementById('chk-manual').checked = appState.manual_qa;
+
       const schedule = appState.auto_schedule;
       const apBtn = document.getElementById('btn-autopilot');
-      if (apBtn) {
-        apBtn.textContent = schedule.enabled ? '⚡ 완전 무인 모드: ON' : '⚡ 완전 무인 모드: OFF';
-        apBtn.style.background = schedule.enabled ? 'var(--success)' : 'var(--primary)';
-        apBtn.style.borderColor = schedule.enabled ? 'var(--success)' : 'var(--primary)';
-      }
-      document.getElementById('auto-status-msg').textContent =
-        `${schedule.last_feed_status} · 오늘 전송 성공 ${schedule.published_today}/${schedule.daily_limit}건`;
+      apBtn.textContent = schedule.enabled ? '⚡ 완전 무인 모드: ON' : '⚡ 완전 무인 모드: OFF';
+      apBtn.className = schedule.enabled ? 'success' : 'primary';
+
+      document.getElementById('auto-status-msg').textContent = `${schedule.last_feed_status} (오늘 ${schedule.published_today}/${schedule.daily_limit}건)`;
+
+      const st = appState.stats || {};
+      document.getElementById('kpi-real-rev').textContent = `₩${(st.real_revenue || 0).toLocaleString()}`;
+      document.getElementById('kpi-real-clicks').textContent = `실제 클릭 ${st.real_clicks || 0} · 전환 ${st.real_conversions || 0}건`;
+      document.getElementById('kpi-published').textContent = `${st.published || 0}건`;
+      const pendingCount = appState.campaigns.filter(c => c.status === 'pending_qa').length;
+      document.getElementById('kpi-qa-rate').textContent = `외부 전송 ${st.external_sent || 0}건 · 승인대기 ${pendingCount}건`;
 
       document.getElementById('kpi-staff').textContent = `${appState.staff.length}명`;
-      const activeCount = appState.campaigns.filter(c => c.status === 'in_progress').length;
-      document.getElementById('kpi-active').textContent = `${activeCount}건`;
-      document.getElementById('kpi-media').textContent = `카드뉴스/숏폼 ${appState.stats.media_generated}건 생성`;
-      document.getElementById('kpi-published').textContent = `${appState.stats.published}건`;
-      document.getElementById('kpi-qa-rate').textContent = `채널 전송 성공 ${appState.stats.external_sent}건`;
-      document.getElementById('kpi-revenue').textContent = `₩${appState.stats.revenue.toLocaleString()}`;
-      document.getElementById('kpi-clicks').textContent = `예상 유입 ${appState.stats.clicks.toLocaleString()} 클릭`;
-
-      const pendingCount = appState.campaigns.filter(c => c.status === 'pending_qa').length;
-      const badge = document.getElementById('qa-badge');
-      badge.textContent = pendingCount;
-      badge.classList.toggle('hidden', pendingCount === 0);
-
-      renderOffice();
-      renderPipeline();
-      renderQa();
-      renderEvolve();
-      renderPool();
-      renderLogs();
-    }
-
-    function renderPool() {
-      const el = document.getElementById('pool-list');
-      if (!el) return;
-      const list = appState.channel_pool || [];
-      el.innerHTML = list.length ? list.map(a => `
-        <div class="card row" style="padding:8px 12px;">
-          <div>
-            <strong>${escapeHtml(a.label)}</strong> <span class="tag">${escapeHtml(a.platform)}</span>
-            <div class="muted">${escapeHtml(a.target)} · 오늘 ${a.sent_today}/${a.daily_limit}건 · 상태: ${escapeHtml(a.status)}</div>
-          </div>
-          <div class="row" style="gap:6px;">
-            <button onclick="togglePoolAccount('${escapeHtml(a.id)}')">${a.status === 'active' ? '일시중지' : '활성화'}</button>
-            <button onclick="deletePoolAccount('${escapeHtml(a.id)}')">삭제</button>
-          </div>
-        </div>
-      `).join('') : '<div class="muted">등록된 추가 수익 계정이 없습니다.</div>';
-    }
-
-    function renderEvolve() {
-      const st = appState.stats || {};
-      document.getElementById('ev-clicks').textContent = (st.real_clicks || 0).toLocaleString();
-      document.getElementById('ev-conv').textContent = (st.real_conversions || 0).toLocaleString();
-      document.getElementById('ev-rev').textContent = `₩${(st.real_revenue || 0).toLocaleString()}`;
-      const trends = appState.trending_keywords || [];
-      document.getElementById('ev-trends-count').textContent = `${trends.length}개`;
+      document.getElementById('staff-count-lbl').textContent = appState.staff.length;
 
       const angles = [...(appState.angle_stats || [])].sort((a, b) => {
         const sa = ((a.real_clicks + a.real_conversions * 5) * 100) / Math.max(a.campaigns, 1);
         const sb = ((b.real_clicks + b.real_conversions * 5) * 100) / Math.max(b.campaigns, 1);
         return sb - sa;
       });
-      document.getElementById('angle-table').innerHTML = angles.map((a, idx) => `
-        <div class="card row" style="padding:8px 12px;">
-          <div>
-            <strong>${idx === 0 ? '👑 ' : ''}${escapeHtml(a.label)}</strong>
-            <div class="muted">실험 ${a.campaigns}건</div>
-          </div>
-          <div class="muted" style="text-align:right;">
-            클릭 ${a.real_clicks} · 전환 ${a.real_conversions}
-          </div>
-        </div>
-      `).join('') || '<div class="muted">데이터 수집 중...</div>';
+      document.getElementById('kpi-top-angle').textContent = angles.length ? `👑 ${angles[0].label}` : '학습 중';
 
-      document.getElementById('trend-tags').innerHTML = trends.length
-        ? trends.map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')
-        : '<div class="muted">우측 상단 "실시간 트렌드 수집" 버튼을 눌러보세요.</div>';
+      const pc = appState.publish_config;
+      const cp = appState.coupang_config || {};
+      const gc = appState.gemini_config || {};
+      const connTags = [
+        { label: '텔레그램', on: pc.telegram_enabled && pc.telegram_bot_token_set },
+        { label: '워드프레스', on: pc.wp_enabled && pc.wp_app_password_set },
+        { label: '쿠팡API', on: cp.enabled && cp.keys_set },
+        { label: '시트수집', on: schedule.enabled && !!schedule.feed_url },
+        { label: 'Gemini', on: gc.enabled && gc.key_set },
+        { label: `다계정(${(appState.channel_pool || []).length})`, on: (appState.channel_pool || []).length > 0 }
+      ];
+      document.getElementById('kpi-conn-tags').innerHTML = connTags
+        .map(t => `<span class="tag ${t.on ? 'on' : ''}">${t.on ? '● ' : ''}${t.label}</span>`).join('');
+
+      document.getElementById('step1-badge').textContent = (cp.enabled || schedule.feed_url) ? '연결됨' : '미설정';
+      document.getElementById('step2-badge').textContent = gc.enabled ? 'Gemini 활성' : '기본 무료 엔진';
+      document.getElementById('step3-badge').textContent = (pc.telegram_enabled || pc.wp_enabled || pc.webhook_enabled) ? '연결됨' : '설정 필요';
+
+      const badge = document.getElementById('qa-badge');
+      badge.textContent = pendingCount;
+      badge.classList.toggle('hidden', pendingCount === 0);
+
+      renderPipeline();
+      renderStaff();
+      renderEvolve(angles);
+      renderQa();
+      renderPool();
+      renderLogs();
     }
 
-    function staffCard(s) {
-      const sel = selectedStaffId === s.id ? 'selected' : '';
-      return `
-        <button class="subcard staff-card ${sel}" onclick="selectStaff('${s.id}')">
-          <div class="row" style="width:100%;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="font-size:20px;">${escapeHtml(s.avatar)}</span>
-              <div>
-                <div style="font-weight:700; font-size:13px;">${escapeHtml(s.name)}</div>
-                <div class="muted">${escapeHtml(s.role)}</div>
-              </div>
+    function renderStaff() {
+      document.getElementById('staff-grid').innerHTML = appState.staff.map(s => `
+        <button class="subcard staff-mini ${selectedStaffId === s.id ? 'selected' : ''}" onclick="selectStaff('${escapeHtml(s.id)}')">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            <span style="font-size:18px;">${escapeHtml(s.avatar)}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:700; font-size:12px;">${escapeHtml(s.name)} ${s.is_ceo ? '<span class="tag">CEO</span>' : ''}</div>
+              <div class="muted" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:165px;">${escapeHtml(s.status)}</div>
             </div>
-            <span class="tag">처리 ${s.tasks_done}</span>
           </div>
-          <div style="display:flex; flex-wrap:wrap; gap:4px;">
-            ${s.skills.map(sk => `<span class="tag">${escapeHtml(sk)}</span>`).join('')}
-          </div>
-          <div class="row" style="width:100%; border-top:1px solid var(--border); padding-top:6px;">
-            <span style="color:var(--link); font-size:12px;">${escapeHtml(s.status)}</span>
-            <span class="muted">효율 ${s.efficiency}%</span>
-          </div>
+          <span class="tag">${s.tasks_done}</span>
         </button>
-      `;
-    }
-
-    function renderOffice() {
-      const ceo = appState.staff.find(s => s.is_ceo);
-      if (ceo) document.getElementById('ceo-slot').innerHTML = staffCard(ceo);
-      const others = appState.staff.filter(s => !s.is_ceo);
-      document.getElementById('staff-grid').innerHTML = others.map(staffCard).join('');
+      `).join('');
 
       const s = appState.staff.find(x => x.id === selectedStaffId) || appState.staff[0];
       if (!s) return;
       if (document.activeElement && document.activeElement.id === 'prompt-editor') return;
       document.getElementById('staff-inspector').innerHTML = `
-        <div style="display:flex; align-items:center; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--border);">
-          <span style="font-size:24px;">${escapeHtml(s.avatar)}</span>
-          <div>
-            <div style="font-weight:700;">${escapeHtml(s.name)}</div>
-            <div class="muted">${escapeHtml(s.role)}</div>
-          </div>
+        <div class="row" style="margin-bottom:8px;">
+          <strong>${escapeHtml(s.avatar)} ${escapeHtml(s.name)} 지침</strong>
+          <span class="muted">${escapeHtml(s.role)}</span>
         </div>
-        <div style="margin-top:12px;">
-          <div class="muted" style="margin-bottom:6px;">AI 직원 시스템 지침 (Rust 백엔드 저장)</div>
-          <textarea id="prompt-editor" rows="5"></textarea>
-          <button class="primary" style="width:100%; margin-top:8px;" onclick="savePrompt('${s.id}')">지침 저장</button>
-        </div>
+        <textarea id="prompt-editor" rows="3">${escapeHtml(s.system_prompt)}</textarea>
+        <button class="primary" style="width:100%; margin-top:8px;" onclick="savePrompt('${escapeHtml(s.id)}')">지침 저장</button>
       `;
-      const editor = document.getElementById('prompt-editor');
-      editor.value = promptDrafts.get(s.id) ?? s.system_prompt;
-      editor.addEventListener('input', () => promptDrafts.set(s.id, editor.value));
+    }
+
+    function renderEvolve(angles) {
+      document.getElementById('angle-table').innerHTML = angles.map((a, idx) => `
+        <div class="subcard row" style="padding:7px 10px;">
+          <span style="font-size:12px; font-weight:600;">${idx === 0 ? '👑 ' : ''}${escapeHtml(a.label)}</span>
+          <span class="muted">실험 ${a.campaigns} · 클릭 ${a.real_clicks} · 전환 ${a.real_conversions}</span>
+        </div>
+      `).join('');
+
+      const trends = appState.trending_keywords || [];
+      document.getElementById('trend-tags').innerHTML = trends.length
+        ? trends.map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')
+        : '<span class="muted">수집 버튼을 누르거나 완전 무인 모드를 켜세요.</span>';
     }
 
     function renderPipeline() {
-      const html = STAGES.map(st => {
+      document.getElementById('pipeline-columns').innerHTML = STAGES.map(st => {
         const items = appState.campaigns.filter(c => {
-          return c.stage === st.id;
-        }).slice(0, 5);
-
+          if (st.id === 5) return c.status === 'published' || c.status === 'demo_complete';
+          return c.stage === st.id && c.status !== 'published' && c.status !== 'demo_complete';
+        }).slice(0, 3);
         return `
-          <div class="subcard" style="min-height:240px;">
-            <div style="border-bottom:1px solid var(--border); padding-bottom:8px; margin-bottom:8px;">
-              <div style="font-weight:700; font-size:12px;">${st.title}</div>
-              <div class="muted">담당: ${st.owner}</div>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              ${items.length === 0 ? '<div class="muted" style="text-align:center; padding:16px 0;">대기 중</div>' : items.map(c => `
-                <div class="card" style="padding:10px; cursor:pointer;" onclick="openQa('${c.id}')">
-                  <div class="row" style="margin-bottom:4px;">
-                    <span class="muted">${c.id}</span>
-                    <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span>
-                  </div>
-                  <div style="font-weight:600; font-size:12px;">${escapeHtml(c.title)}</div>
-                  <div class="muted">₩${c.payout.toLocaleString()} · EPC ₩${c.epc}</div>
+          <div class="subcard" style="min-height:140px;">
+            <div style="font-weight:700; font-size:12px;">${st.title}</div>
+            <div class="muted" style="margin-bottom:8px;">${st.owner}</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${items.length === 0 ? '<div class="muted">대기</div>' : items.map(c => `
+                <div class="card" style="padding:8px; cursor:pointer;" onclick="openQa('${escapeHtml(c.id)}')">
+                  <div class="row"><span class="muted">${escapeHtml(c.id)}</span><span class="status-pill st-${c.status}">${statusLabel(c.status)}</span></div>
+                  <div style="font-weight:600; font-size:12px; margin-top:3px;">${escapeHtml(c.title)}</div>
                 </div>
               `).join('')}
             </div>
           </div>
         `;
       }).join('');
-      document.getElementById('pipeline-columns').innerHTML = html;
     }
-
-    const deliveryCampaignStatuses = ['published', 'partially_published', 'publish_failed', 'needs_review'];
-    const deliveryStatusLabels = {
-      pending: '전송 대기', sending: '전송 중', retry_scheduled: '재시도 예정',
-      sent: '전송 성공', failed: '실패', uncertain: '수신 확인 필요'
-    };
 
     function statusLabel(st) {
       return {
-        in_progress: '진행', pending_qa: '승인 대기', ready_to_publish: '전송 대기',
-        publishing: '채널 전송 중', published: '발행 완료', partially_published: '일부 성공',
-        publish_failed: '전송 실패', needs_review: '수신 확인 필요',
-        rejected: '반려', demo_complete: '샘플 완료'
+        in_progress: '진행', ready_to_publish: '발행중', pending_qa: '승인대기',
+        published: '발행됨', demo_complete: '데모완료', rejected: '반려'
       }[st] || st;
     }
 
     async function loadCardSvgPreview(campId) {
-      if (!cardPreview || cardPreview.id !== campId) {
-        const previous = cardPreview;
-        if (previous?.url) URL.revokeObjectURL(previous.url);
-        const preview = { id: campId, url: null };
-        cardPreview = preview;
-        try {
-          const response = await apiFetch(`/api/campaigns/${campId}/card.svg`);
-          const blob = await response.blob();
-          if (cardPreview !== preview) return;
-          preview.url = URL.createObjectURL(blob);
-        } catch (error) {
-          if (cardPreview === preview) cardPreview = null;
-          showAppError(error.message);
-          return;
-        }
-      }
-      const box = document.getElementById('card-svg-box');
-      if (box?.dataset.campaign === campId && cardPreview.url) {
-        const image = document.createElement('img');
-        image.alt = '카드뉴스 미리보기';
-        image.src = cardPreview.url;
-        box.replaceChildren(image);
-      }
+      try {
+        const res = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/card.svg`);
+        const svg = await res.text();
+        const box = document.getElementById('card-svg-box');
+        if (box) box.innerHTML = svg;
+      } catch (e) {}
     }
 
     function renderQa() {
-      const list = appState.campaigns.filter(c => qaFilter === 'all'
-        || (qaFilter === 'delivery' ? deliveryCampaignStatuses.includes(c.status) : c.status === qaFilter));
+      const list = appState.campaigns.filter(c => qaFilter === 'all' ? true : c.status === qaFilter);
       document.getElementById('qa-list').innerHTML = list.slice(0, 15).map(c => `
-        <div class="subcard row" style="cursor:pointer; ${selectedCampaignId === c.id ? 'border-color:var(--primary);' : ''}" onclick="selectCampaign('${c.id}')">
+        <div class="subcard row" style="cursor:pointer; ${selectedCampaignId === c.id ? 'border-color:var(--primary);' : ''}" onclick="selectCampaign('${escapeHtml(c.id)}')">
           <div>
-            <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
-              <span class="muted">${c.id}</span>
+            <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+              <span class="muted">${escapeHtml(c.id)}</span>
               <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span>
               <span class="tag">${escapeHtml(c.category)}</span>
-              ${c.media?.rendered ? '<span class="tag">🎨 미디어</span>' : ''}
             </div>
             <div style="font-weight:600;">${escapeHtml(c.title)}</div>
-            <div class="muted">${c.channels.join(', ')} · ${c.sub_id}</div>
+            <div class="muted">실클릭 ${c.real_clicks || 0} · 실전환 ${c.real_conversions || 0}</div>
           </div>
-          ${(c.status === 'pending_qa') ? `<button class="primary" onclick="event.stopPropagation(); approveCampaign('${c.id}')">승인·발행</button>` : ''}
+          ${(c.status === 'pending_qa' || c.status === 'rejected') ? `<button class="primary" onclick="event.stopPropagation(); approveCampaign('${escapeHtml(c.id)}')">승인</button>` : ''}
         </div>
-      `).join('') || '<div class="muted">표시할 캠페인이 없습니다.</div>';
+      `).join('') || '<div class="muted">캠페인이 없습니다.</div>';
 
       const c = appState.campaigns.find(x => x.id === selectedCampaignId) || appState.campaigns[0];
       if (!c) return;
+      if (lastRenderedCardId === c.id && document.getElementById('card-svg-box')) return;
+      lastRenderedCardId = c.id;
+
       document.getElementById('qa-detail').innerHTML = `
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div>
-            <div class="muted">${c.id} · ${escapeHtml(c.category)}</div>
-            <div style="font-weight:700; font-size:14px; color:var(--text);">${escapeHtml(c.title)}</div>
+            <div class="muted">${escapeHtml(c.id)} · ${escapeHtml(c.category)}</div>
+            <div style="font-weight:700; font-size:15px;">${escapeHtml(c.title)}</div>
           </div>
           <div class="subcard">
             <div class="row" style="margin-bottom:6px;">
-              <span style="font-weight:600; color:var(--text);">🎨 최미디어 카드뉴스 미리보기</span>
+              <strong>🎨 카드뉴스</strong>
               <div class="row" style="gap:6px;">
-                <button onclick="downloadSrt('${c.id}')">⬇ SRT 자막</button>
-                <button onclick="downloadBundle('${c.id}')">🎬 PC 숏폼 번들</button>
+                <button onclick="downloadSrt('${escapeHtml(c.id)}')">⬇ SRT</button>
+                <button onclick="downloadBundle('${escapeHtml(c.id)}')">🎬 쇼츠 번들</button>
               </div>
             </div>
-            <div id="card-svg-box" data-campaign="${c.id}" class="card-preview"><span class="muted">카드뉴스 로딩 중...</span></div>
+            <div id="card-svg-box" class="card-preview"><span class="muted">로딩 중...</span></div>
           </div>
           <div class="subcard">
-            <div style="font-weight:600; color:var(--text); margin-bottom:4px;">🎬 15초 숏폼 대본</div>
-            <pre style="margin:0; white-space:pre-wrap; font-family:inherit; font-size:12px; color:var(--text);">${escapeHtml(c.media.shortform_script)}</pre>
+            <strong>발행 원고</strong>
+            <div style="font-size:12px; margin-top:4px;">${escapeHtml(c.copy_draft)}</div>
           </div>
           <div class="subcard">
-            <div style="font-weight:600; color:var(--text); margin-bottom:4px;">생성된 발행 원고</div>
-            <div style="color:var(--text); font-size:12px;">${escapeHtml(c.copy_draft)}</div>
+            <strong>🔗 동적 브릿지 퍼널</strong>
+            <div class="muted" style="margin-top:4px;"><a href="/go/${encodeURIComponent(c.id)}" target="_blank" style="color:var(--link);">/go/${escapeHtml(c.id)} 열기 →</a></div>
           </div>
-          <div class="subcard" style="display:flex; flex-direction:column; gap:4px;">
-            <div style="font-weight:600; color:var(--text);">윤검수 체크리스트</div>
-            <div class="row"><span>금지어 필터</span><span>${c.qa_checks.forbidden_words_ok ? '✅ 통과' : '❌ 감지'}</span></div>
-            <div class="row"><span>공정위 문구</span><span>${c.qa_checks.disclosure_tag_ok ? '✅ 포함' : '❌ 누락'}</span></div>
-            <div class="row"><span>미디어 생성</span><span>${c.qa_checks.media_ready_ok ? '✅ 완료' : '⏳ 대기'}</span></div>
-            <div class="row"><span>링크 상태</span><span>${c.qa_checks.link_health_ok ? '✅ HTTPS 응답 확인' : '미확인'}</span></div>
-            <div class="muted">${escapeHtml(c.qa_checks.note)}</div>
-          </div>
-          ${c.publish_results.length ? `<div class="subcard">
-            <strong>채널 전송 결과</strong>
-            ${c.publish_results.map(result => `<div class="row">
-              <span>${escapeHtml(result.channel)} · ${escapeHtml(deliveryStatusLabels[result.status])}</span>
-              <span class="muted">${escapeHtml(result.detail)}${result.retry_at ? ` · ${new Date(result.retry_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''}</span>
-              ${result.status === 'uncertain' ? `
-                <button data-channel="${escapeHtml(result.channel)}" data-action="confirm_received">수신 확인</button>
-                <button data-channel="${escapeHtml(result.channel)}" data-action="confirm_missing">미수신 확인</button>
-              ` : ''}
-              ${result.status === 'failed' && deliveryCampaignStatuses.includes(c.status)
-                ? `<button data-channel="${escapeHtml(result.channel)}" data-action="retry">이 채널 다시 전송</button>` : ''}
-            </div>`).join('')}
-          </div>` : ''}
           <div class="row">
-            ${['pending_qa', 'rejected'].includes(c.status) && c.media.rendered
-              ? `<button class="primary" onclick="fixCampaign('${c.id}')">원고 교정 후 다시 검수</button>` : ''}
-            ${['in_progress', 'pending_qa', 'ready_to_publish'].includes(c.status) && !c.publish_results.length
-              ? `<button onclick="rejectCampaign('${c.id}')">반려</button>` : ''}
+            <button class="primary" style="flex:1;" onclick="fixCampaign('${escapeHtml(c.id)}')">AI 교정 후 발행</button>
+            <button style="flex:1;" onclick="rejectCampaign('${escapeHtml(c.id)}')">반려</button>
           </div>
         </div>
       `;
-      document.querySelectorAll('#qa-detail button[data-action]').forEach(button => {
-        button.addEventListener('click', async () => {
-          const { channel, action } = button.dataset;
-          if (action === 'retry' && !window.confirm(`${channel} 채널로 다시 전송하시겠습니까?`)) return;
-          await apiFetch(`/api/campaigns/${c.id}/deliveries/${encodeURIComponent(channel)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(action)
-          });
-          await fetchState();
-        });
-      });
       loadCardSvgPreview(c.id);
     }
 
+    function renderPool() {
+      const el = document.getElementById('pool-list');
+      const list = appState.channel_pool || [];
+      el.innerHTML = list.length ? list.map(a => `
+        <div class="card row" style="padding:8px 12px;">
+          <div>
+            <strong>${escapeHtml(a.label)}</strong> <span class="tag">${escapeHtml(a.platform)}</span>
+            <div class="muted">${escapeHtml(a.target)} · ${a.sent_today}/${a.daily_limit}건 · ${escapeHtml(a.status)}</div>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button onclick="togglePoolAccount('${escapeHtml(a.id)}')">${a.status === 'active' ? '중지' : '활성'}</button>
+            <button onclick="deletePoolAccount('${escapeHtml(a.id)}')">삭제</button>
+          </div>
+        </div>
+      `).join('') : '<div class="muted">추가 등록된 수익 계정이 없습니다.</div>';
+    }
+
     function renderLogs() {
-      document.getElementById('log-stream').innerHTML = appState.logs.map(l =>
+      document.getElementById('log-stream').innerHTML = appState.logs.slice(0, 30).map(l =>
         `<div class="log-line tone-${escapeHtml(l.tone)}"><span class="muted">[${escapeHtml(l.time)}]</span> <strong>[${escapeHtml(l.actor)}]</strong> ${escapeHtml(l.message)}</div>`
       ).join('');
     }
-
-    window.selectStaff = (id) => { selectedStaffId = id; renderOffice(); };
-    window.selectCampaign = (id) => { selectedCampaignId = id; renderQa(); };
-    window.openQa = (id) => { selectedCampaignId = id; switchTab('qa'); renderQa(); };
-    function downloadBlob(blob, filename) {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    window.downloadSrt = (id) => {
-      const c = appState.campaigns.find(x => x.id === id);
-      if (!c) return;
-      const blob = new Blob([c.media.srt_subtitles], { type: 'text/plain;charset=utf-8' });
-      downloadBlob(blob, `${c.id}_subtitles.srt`);
-    };
-    window.savePrompt = async (id) => {
-      const val = document.getElementById('prompt-editor').value;
-      await apiFetch(`/api/staff/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ system_prompt: val })
-      });
-      if (promptDrafts.get(id) === val) promptDrafts.delete(id);
-      await fetchState();
-    };
-    window.approveCampaign = async (id) => { await apiFetch(`/api/campaigns/${id}/approve`, { method: 'POST' }); await fetchState(); };
-    window.fixCampaign = async (id) => { await apiFetch(`/api/campaigns/${id}/fix`, { method: 'POST' }); await fetchState(); };
-    window.rejectCampaign = async (id) => { await apiFetch(`/api/campaigns/${id}/reject`, { method: 'POST' }); await fetchState(); };
 
     function switchTab(name) {
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
       document.getElementById(`tab-${name}`).classList.remove('hidden');
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-      if (name === 'publish') syncPublishForm();
+      if (name === 'setup') syncSetupForms();
     }
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
     document.querySelectorAll('.qa-filter').forEach(b => b.addEventListener('click', () => {
@@ -976,162 +817,56 @@
       renderQa();
     }));
 
+    window.selectStaff = (id) => { selectedStaffId = id; renderStaff(); };
+    window.selectCampaign = (id) => { selectedCampaignId = id; lastRenderedCardId = null; renderQa(); };
+    window.openQa = (id) => { selectedCampaignId = id; lastRenderedCardId = null; switchTab('desk'); renderQa(); };
+    window.downloadSrt = (id) => {
+      const c = appState.campaigns.find(x => x.id === id);
+      if (!c) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([c.media.srt_subtitles], { type: 'text/plain;charset=utf-8' }));
+      a.download = `${c.id}_subtitles.srt`;
+      a.click();
+    };
+    window.downloadBundle = async (id) => {
+      const txt = await (await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/bundle.json`)).text();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json;charset=utf-8' }));
+      a.download = `${id}_bundle.json`;
+      a.click();
+    };
+    window.savePrompt = async (id) => {
+      await apiFetch(`/api/staff/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system_prompt: document.getElementById('prompt-editor').value })
+      });
+      await fetchState();
+    };
+    window.approveCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/approve`, { method: 'POST' }); await fetchState(); };
+    window.fixCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/fix`, { method: 'POST' }); lastRenderedCardId = null; await fetchState(); };
+    window.rejectCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/reject`, { method: 'POST' }); await fetchState(); };
+    window.togglePoolAccount = async (id) => { await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}/toggle`, { method: 'POST' }); await fetchState(); };
+    window.deletePoolAccount = async (id) => { await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}`, { method: 'DELETE' }); await fetchState(); };
+
     document.getElementById('btn-autopilot').addEventListener('click', async () => { await apiFetch('/api/autopilot', { method: 'POST' }); await fetchState(); });
     document.getElementById('btn-toggle').addEventListener('click', async () => { await apiFetch('/api/engine/toggle', { method: 'POST' }); await fetchState(); });
-    const offerModal = document.getElementById('offer-modal');
-    document.getElementById('btn-inject').addEventListener('click', () => offerModal.classList.remove('hidden'));
-    document.getElementById('btn-close-offer').addEventListener('click', () => offerModal.classList.add('hidden'));
-    document.getElementById('btn-sample-offer').addEventListener('click', async () => {
-      await apiFetch('/api/offers/inject', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: 'null'
-      });
-      offerModal.classList.add('hidden');
-      await fetchState();
-    });
-    document.getElementById('offer-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      await apiFetch('/api/offers/inject', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: fd.get('title') || null,
-          category: fd.get('category') || null,
-          payout: fd.get('payout') ? Number(fd.get('payout')) : null,
-          affiliate_url: fd.get('affiliate_url') || null
-        })
-      });
-      e.target.reset();
-      offerModal.classList.add('hidden');
+    document.getElementById('btn-clear-logs').addEventListener('click', async () => { await apiFetch('/api/logs', { method: 'DELETE' }); await fetchState(); });
+    document.getElementById('btn-refresh-trends').addEventListener('click', async () => {
+      await apiFetch(`/api/trends/refresh?geo=${encodeURIComponent(document.getElementById('trend-geo').value)}`, { method: 'POST' });
       await fetchState();
     });
     document.getElementById('chk-manual').addEventListener('change', async (e) => {
-      await apiFetch('/api/engine/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ manual_qa: e.target.checked })
-      });
+      await apiFetch('/api/engine/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manual_qa: e.target.checked }) });
       await fetchState();
     });
     document.getElementById('sel-speed').addEventListener('change', async (e) => {
-      await apiFetch('/api/engine/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ speed_ms: Number(e.target.value) })
-      });
-    });
-    document.getElementById('btn-clear-logs').addEventListener('click', async () => { await apiFetch('/api/logs', { method: 'DELETE' }); await fetchState(); });
-
-    window.downloadBundle = async (id) => {
-      const res = await apiFetch(`/api/campaigns/${id}/bundle.json`);
-      const txt = await res.text();
-      const blob = new Blob([txt], { type: 'application/json;charset=utf-8' });
-      downloadBlob(blob, `${id}_bundle.json`);
-    };
-
-    document.getElementById('publish-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const body = {
-        telegram_enabled: document.getElementById('pub-tg-enabled').checked,
-        telegram_chat_id: document.getElementById('pub-tg-chat').value,
-        telegram_bot_token: document.getElementById('pub-tg-token').value || null,
-        wp_enabled: document.getElementById('pub-wp-enabled').checked,
-        wp_site_url: document.getElementById('pub-wp-url').value,
-        wp_username: document.getElementById('pub-wp-user').value,
-        wp_app_password: document.getElementById('pub-wp-pass').value || null,
-        wp_post_status: document.getElementById('pub-wp-status').value,
-        webhook_enabled: document.getElementById('pub-wh-enabled').checked,
-        webhook_url: document.getElementById('pub-wh-url').value
-      };
-      await apiFetch('/api/publish-config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      document.getElementById('pub-tg-token').value = '';
-      document.getElementById('pub-wp-pass').value = '';
-      document.getElementById('pub-save-msg').textContent = '✅ 저장 완료! 이제 테스트 발송 버튼을 눌러 확인하세요.';
-      await fetchState();
-      syncPublishForm();
-    });
-
-    document.getElementById('btn-test-publish').addEventListener('click', async () => {
-      const msgEl = document.getElementById('pub-save-msg');
-      msgEl.textContent = '⏳ 테스트 메시지 발송 중...';
-      try {
-        const res = await apiFetch('/api/publish-test', { method: 'POST' });
-        const results = await res.json();
-        if (!results.length) {
-          msgEl.textContent = '⚠️ 활성화된 발행 채널이 없습니다. 발행 채널을 켜고 설정을 저장해 주세요.';
-        } else {
-          msgEl.textContent = results.map(r => `${r.status === 'sent' ? '✅' : '❌'} [${r.channel}] ${r.detail}`).join(' / ');
-        }
-        await fetchState();
-      } catch (err) {
-        msgEl.textContent = `❌ 발송 실패: ${err.message}`;
-      }
-    });
-
-    document.getElementById('auto-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      await apiFetch('/api/auto-schedule', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          enabled: document.getElementById('auto-enabled').checked,
-          feed_url: document.getElementById('auto-feed-url').value,
-          daily_limit: Number(document.getElementById('auto-daily-limit').value),
-          interval_minutes: Number(document.getElementById('auto-interval').value)
-        })
-      });
-      document.getElementById('auto-save-msg').textContent = '✅ 무인 자동화 설정 저장 완료!';
-      await fetchState();
-      syncPublishForm();
-    });
-
-    document.getElementById('btn-auto-run-now').addEventListener('click', async () => {
-      const msgEl = document.getElementById('auto-save-msg');
-      msgEl.textContent = '⏳ 시트에서 오퍼 가져오는 중...';
-      try {
-        const res = await apiFetch('/api/auto-schedule/run-now', { method: 'POST' });
-        const data = await res.json();
-        msgEl.textContent = data.ok ? `✅ ${data.campaign_id} 수집 완료` : `⚠️ ${data.message}`;
-      } catch (error) {
-        msgEl.textContent = error.message;
-      }
-      await fetchState();
-      syncPublishForm();
-    });
-
-    document.getElementById('btn-refresh-trends').addEventListener('click', async () => {
-      const geo = document.getElementById('trend-geo').value;
-      await apiFetch(`/api/trends/refresh?geo=${encodeURIComponent(geo)}`, { method: 'POST' });
-      await fetchState();
-    });
-
-    document.getElementById('gemini-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      await apiFetch('/api/gemini-config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          enabled: document.getElementById('gem-enabled').checked,
-          api_key: document.getElementById('gem-key').value || null,
-          daily_limit: Number(document.getElementById('gem-limit').value)
-        })
-      });
-      document.getElementById('gem-key').value = '';
-      await fetchState();
-      syncPublishForm();
+      await apiFetch('/api/engine/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speed_ms: Number(e.target.value) }) });
     });
 
     document.getElementById('coupang-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       await apiFetch('/api/coupang-config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enabled: document.getElementById('cp-enabled').checked,
           access_key: document.getElementById('cp-access').value || null,
@@ -1140,36 +875,84 @@
       });
       document.getElementById('cp-access').value = '';
       document.getElementById('cp-secret').value = '';
-      await fetchState();
-      syncPublishForm();
+      await fetchState(); syncSetupForms();
     });
-
     document.getElementById('btn-coupang-pull').addEventListener('click', async () => {
       const el = document.getElementById('cp-status');
-      el.textContent = '⏳ 쿠팡 골드박스 특가 수집 중...';
-      try {
-        const res = await apiFetch('/api/coupang-pull', { method: 'POST' });
-        const data = await res.json();
-        el.textContent = data.ok ? `✅ ${data.campaign_id} 자동 수집 완료!` : `⚠️ ${data.message}`;
-      } catch (err) {
-        el.textContent = `❌ 오류: ${err.message}`;
-      }
+      el.textContent = '⏳ 수집 중...';
+      const data = await (await apiFetch('/api/coupang-pull', { method: 'POST' })).json();
+      el.textContent = data.ok ? `✅ ${data.campaign_id} 수집 완료` : `⚠️ ${data.message}`;
       await fetchState();
     });
 
-    window.togglePoolAccount = async (id) => {
-      await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}/toggle`, { method: 'POST' });
+    document.getElementById('auto-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/auto-schedule', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('auto-enabled').checked,
+          feed_url: document.getElementById('auto-feed-url').value,
+          daily_limit: Number(document.getElementById('auto-daily-limit').value),
+          interval_minutes: Number(document.getElementById('auto-interval').value)
+        })
+      });
+      document.getElementById('auto-save-msg').textContent = '✅ 저장 완료';
+      await fetchState(); syncSetupForms();
+    });
+    document.getElementById('btn-auto-run-now').addEventListener('click', async () => {
+      const data = await (await apiFetch('/api/auto-schedule/run-now', { method: 'POST' })).json();
+      document.getElementById('auto-save-msg').textContent = data.ok ? `✅ ${data.campaign_id} 수집됨` : `⚠️ ${data.message}`;
       await fetchState();
-    };
-    window.deletePoolAccount = async (id) => {
-      await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    });
+
+    document.getElementById('gemini-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/gemini-config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('gem-enabled').checked,
+          api_key: document.getElementById('gem-key').value || null,
+          daily_limit: Number(document.getElementById('gem-limit').value)
+        })
+      });
+      document.getElementById('gem-key').value = '';
+      await fetchState(); syncSetupForms();
+    });
+
+    document.getElementById('publish-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/publish-config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegram_enabled: document.getElementById('pub-tg-enabled').checked,
+          telegram_chat_id: document.getElementById('pub-tg-chat').value,
+          telegram_bot_token: document.getElementById('pub-tg-token').value || null,
+          wp_enabled: document.getElementById('pub-wp-enabled').checked,
+          wp_site_url: document.getElementById('pub-wp-url').value,
+          wp_username: document.getElementById('pub-wp-user').value,
+          wp_app_password: document.getElementById('pub-wp-pass').value || null,
+          wp_post_status: document.getElementById('pub-wp-status').value,
+          webhook_enabled: document.getElementById('pub-wh-enabled').checked,
+          webhook_url: document.getElementById('pub-wh-url').value
+        })
+      });
+      document.getElementById('pub-tg-token').value = '';
+      document.getElementById('pub-wp-pass').value = '';
+      document.getElementById('pub-save-msg').textContent = '✅ 저장 완료';
+      await fetchState(); syncSetupForms();
+    });
+    document.getElementById('btn-test-publish').addEventListener('click', async () => {
+      const msgEl = document.getElementById('pub-save-msg');
+      msgEl.textContent = '⏳ 발송 중...';
+      const results = await (await apiFetch('/api/publish-test', { method: 'POST' })).json();
+      msgEl.textContent = results.length ? results.map(r => `${r.status === 'sent' ? '✅' : '⚠️'} [${r.channel}] ${r.detail}`).join(' / ') : '활성화된 채널이 없습니다.';
       await fetchState();
-    };
+    });
+
     document.getElementById('pool-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       await apiFetch('/api/channel-pool', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           label: document.getElementById('pool-label').value,
           platform: document.getElementById('pool-platform').value,
@@ -1183,27 +966,43 @@
       await fetchState();
     });
 
-    const modal = document.getElementById('hire-modal');
-    document.getElementById('btn-open-hire').addEventListener('click', () => modal.classList.remove('hidden'));
-    document.getElementById('btn-close-hire').addEventListener('click', () => modal.classList.add('hidden'));
-    document.getElementById('btn-cancel-hire').addEventListener('click', () => modal.classList.add('hidden'));
+    const hireModal = document.getElementById('hire-modal');
+    document.getElementById('btn-open-hire').addEventListener('click', () => hireModal.classList.remove('hidden'));
+    document.getElementById('btn-close-hire').addEventListener('click', () => hireModal.classList.add('hidden'));
+    document.getElementById('btn-cancel-hire').addEventListener('click', () => hireModal.classList.add('hidden'));
     document.getElementById('hire-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       await apiFetch('/api/staff', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: fd.get('name'),
-          role: fd.get('role'),
-          stage: Number(fd.get('stage')),
+          name: fd.get('name'), role: fd.get('role'), stage: Number(fd.get('stage')),
           skills: fd.get('skills').split(',').map(s => s.trim()).filter(Boolean),
           system_prompt: fd.get('system_prompt')
         })
       });
-      e.target.reset();
-      modal.classList.add('hidden');
-      await fetchState();
+      e.target.reset(); hireModal.classList.add('hidden'); await fetchState();
+    });
+
+    const offerModal = document.getElementById('offer-modal');
+    document.getElementById('btn-inject').addEventListener('click', () => offerModal.classList.remove('hidden'));
+    document.getElementById('btn-close-offer').addEventListener('click', () => offerModal.classList.add('hidden'));
+    document.getElementById('btn-sample-offer').addEventListener('click', async () => {
+      await apiFetch('/api/offers/inject', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: 'null' });
+      offerModal.classList.add('hidden'); await fetchState();
+    });
+    document.getElementById('offer-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await apiFetch('/api/offers/inject', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: fd.get('title') || null, category: fd.get('category') || null,
+          payout: fd.get('payout') ? Number(fd.get('payout')) : null,
+          affiliate_url: fd.get('affiliate_url') || null
+        })
+      });
+      e.target.reset(); offerModal.classList.add('hidden'); await fetchState();
     });
 
     initAuth().catch(error => showAuthError(error.message));
