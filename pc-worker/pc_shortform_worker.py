@@ -31,14 +31,25 @@ def safe_campaign_id(raw_id: str) -> str:
 
 
 def has_nvenc_gpu() -> bool:
-    """RTX 4060 Ti 등 NVIDIA NVENC 하드웨어 인코더 감지"""
+    """RTX 4060 Ti 등 NVIDIA NVENC 하드웨어 인코더 실제 가용 여부 테스트"""
     try:
-        out = subprocess.check_output(
-            ["ffmpeg", "-hide_banner", "-encoders"],
-            stderr=subprocess.STDOUT,
-            text=True,
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.1",
+                "-c:v",
+                "h264_nvenc",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
         )
-        return "h264_nvenc" in out
+        return res.returncode == 0
     except Exception:
         return False
 
