@@ -21,6 +21,10 @@ pub struct Credentials {
     pub wordpress: String,
     #[serde(default)]
     pub gemini: String,
+    #[serde(default)]
+    pub coupang_access_key: String,
+    #[serde(default)]
+    pub coupang_secret_key: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

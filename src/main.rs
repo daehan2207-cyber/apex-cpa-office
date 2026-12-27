@@ -26,8 +26,8 @@ use tokio::sync::RwLock;
 
 use crate::models::{
     Campaign, CampaignStatus, EngineConfigPayload, HireStaffPayload, InjectOfferPayload,
-    OfficeState, UpdateAutoSchedulePayload, UpdateGeminiConfigPayload, UpdatePublishConfigPayload,
-    UpdateStaffPayload,
+    OfficeState, UpdateAutoSchedulePayload, UpdateCoupangConfigPayload, UpdateGeminiConfigPayload,
+    UpdatePublishConfigPayload, UpdateStaffPayload,
 };
 use crate::storage::{Credentials, DurableOffice, SavedOffice};
 
@@ -111,6 +111,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .route("/api/state", get(get_state))
         .route("/api/trends/refresh", post(refresh_trends))
         .route("/api/gemini-config", post(update_gemini_config))
+        .route("/api/coupang-config", post(update_coupang_config))
+        .route("/api/coupang-pull", post(pull_coupang_now))
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -1219,4 +1221,183 @@ pub(crate) async fn enhance_campaign_with_gemini(ctx: &AppContext, camp_id: &str
             Ok(())
         })
         .await;
+}
+
+fn coupang_cea_auth_header(
+    method: &str,
+    path: &str,
+    query: &str,
+    access_key: &str,
+    secret_key: &str,
+    signed_date: &str,
+) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+
+    let message = format!("{signed_date}{method}{path}{query}");
+    let mut mac = HmacSha256::new_from_slice(secret_key.as_bytes()).expect("valid HMAC key");
+    mac.update(message.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    format!(
+        "CEA algorithm=HmacSHA256, access-key={access_key}, signed-date={signed_date}, signature={signature}"
+    )
+}
+
+async fn update_coupang_config(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateCoupangConfigPayload>,
+) -> Result<Json<models::CoupangConfig>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            if let Some(ak) = payload.access_key.as_deref() {
+                let cleaned = ak.trim().to_string();
+                if !cleaned.is_empty() {
+                    state.credentials.coupang_access_key = cleaned;
+                }
+            }
+            if let Some(sk) = payload.secret_key.as_deref() {
+                let cleaned = sk.trim().to_string();
+                if !cleaned.is_empty() {
+                    state.credentials.coupang_secret_key = cleaned;
+                }
+            }
+            state.office.coupang_config.keys_set = !state.credentials.coupang_access_key.is_empty()
+                && !state.credentials.coupang_secret_key.is_empty();
+            if let Some(en) = payload.enabled {
+                state.office.coupang_config.enabled = en;
+            }
+            state.office.push_log(
+                "서탐색(쿠팡API)",
+                format!(
+                    "쿠팡 파트너스 API 설정 저장 완료 (활성: {}, 키 등록: {})",
+                    state.office.coupang_config.enabled, state.office.coupang_config.keys_set
+                ),
+                "info",
+            );
+            Ok(Json(state.office.coupang_config.clone()))
+        })
+        .await
+}
+
+async fn pull_coupang_offer(ctx: &AppContext) -> Result<String, String> {
+    let (ak, sk, enabled) = ctx
+        .office
+        .read(|state| {
+            let ak = std::env::var("COUPANG_ACCESS_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| state.credentials.coupang_access_key.clone());
+            let sk = std::env::var("COUPANG_SECRET_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| state.credentials.coupang_secret_key.clone());
+            (ak, sk, state.office.coupang_config.enabled)
+        })
+        .await;
+
+    if !enabled || ak.is_empty() || sk.is_empty() {
+        return Err("쿠팡 파트너스 API가 비활성화되었거나 키가 미설정 상태입니다".into());
+    }
+
+    let path = "/v2/providers/affiliate_open_api/apis/openapi/v1/products/goldbox";
+    let signed_date = Utc::now().format("%y%m%dT%H%M%SZ").to_string();
+    let auth = coupang_cea_auth_header("GET", path, "", &ak, &sk, &signed_date);
+    let url = format!("https://api-gateway.coupang.com{path}");
+
+    let resp = ctx
+        .http
+        .get(&url)
+        .header("Authorization", auth)
+        .send()
+        .await
+        .map_err(|e| format!("쿠팡 API 연결 실패: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("쿠팡 API 오류 (HTTP {})", resp.status()));
+    }
+
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("쿠팡 응답 파싱 실패: {e}"))?;
+    let items = body["data"]
+        .as_array()
+        .ok_or_else(|| "쿠팡 상품 목록이 비어 있습니다".to_string())?;
+
+    let selected = ctx
+        .office
+        .update(|state| {
+            for item in items {
+                let Some(name) = item["productName"].as_str() else {
+                    continue;
+                };
+                let Some(link) = item["productUrl"].as_str() else {
+                    continue;
+                };
+                if !state.seen_feed_links.insert(link.to_string()) {
+                    continue;
+                }
+                let price = item["productPrice"].as_u64().unwrap_or(30000);
+                let payout = ((price * 3) / 100).max(500);
+                let cat = item["categoryName"].as_str().unwrap_or("쿠팡 골드박스");
+                let camp = state.office.inject_sample_offer(Some(InjectOfferPayload {
+                    title: Some(name.to_string()),
+                    category: Some(cat.to_string()),
+                    payout: Some(payout),
+                    epc: Some((payout / 20).max(200)),
+                    affiliate_url: Some(link.to_string()),
+                }));
+                state.office.coupang_config.fetched_count += 1;
+                state.office.push_log(
+                    "서탐색(쿠팡API)",
+                    format!("🛒 쿠팡 골드박스 [{}] 자동 수집 & 제휴링크 연결 완료", name),
+                    "success",
+                );
+                return Ok(Some(camp.id));
+            }
+            Ok(None::<String>)
+        })
+        .await
+        .map_err(|_| "상태 저장 실패".to_string())?;
+
+    match selected {
+        Some(id) => {
+            enhance_campaign_with_gemini(ctx, &id).await;
+            Ok(id)
+        }
+        None => Err("쿠팡 골드박스에 새로운 미발행 상품이 없습니다".into()),
+    }
+}
+
+async fn pull_coupang_now(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    match pull_coupang_offer(&ctx).await {
+        Ok(id) => Ok(Json(json!({ "ok": true, "campaign_id": id }))),
+        Err(msg) => Ok(Json(json!({ "ok": false, "message": msg }))),
+    }
+}
+
+#[cfg(test)]
+mod coupang_tests {
+    use super::*;
+
+    #[test]
+    fn cea_header_formats_valid_hmac_signature() {
+        let hdr = coupang_cea_auth_header(
+            "GET",
+            "/v2/providers/affiliate_open_api/apis/openapi/v1/products/goldbox",
+            "",
+            "test-access",
+            "test-secret",
+            "261227T114500Z",
+        );
+        assert!(hdr.starts_with("CEA algorithm=HmacSHA256, access-key=test-access, signed-date=261227T114500Z, signature="));
+        assert_eq!(hdr.split("signature=").nth(1).unwrap().len(), 64);
+    }
 }

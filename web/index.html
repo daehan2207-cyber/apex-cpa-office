@@ -301,6 +301,23 @@
           </div>
           <div id="auto-save-msg" class="muted"></div>
         </form>
+
+        <form id="coupang-form" class="subcard" style="display:flex; flex-direction:column; gap:10px;">
+          <label class="row" style="justify-content:flex-start; cursor:pointer;">
+            <input id="cp-enabled" type="checkbox" style="width:auto;" />
+            <strong>🛒 쿠팡 파트너스 오픈 API 완전 자동 수집 (링크 복사 불필요)</strong>
+          </label>
+          <div class="muted">쿠팡 파트너스 → 추가기능 → 파트너스 API에서 발급받은 Access Key / Secret Key를 입력하면 오늘의 골드박스 특가 상품과 내 제휴 링크를 자동 수집합니다.</div>
+          <div class="grid-2">
+            <input id="cp-access" type="password" placeholder="Coupang Access Key (변경 시에만 입력)" />
+            <input id="cp-secret" type="password" placeholder="Coupang Secret Key (변경 시에만 입력)" />
+          </div>
+          <div class="row" style="justify-content:flex-start; gap:8px;">
+            <button type="submit" class="primary">쿠팡 API 설정 저장</button>
+            <button type="button" id="btn-coupang-pull">⚡ 지금 쿠팡 특가 1건 자동 가져오기</button>
+          </div>
+          <div id="cp-status" class="muted"></div>
+        </form>
       </div>
     </section>
 
@@ -564,6 +581,11 @@
         document.getElementById('gem-enabled').checked = gc.enabled;
         document.getElementById('gem-limit').value = gc.daily_limit;
         document.getElementById('gem-status').textContent = `${gc.key_set ? '✅ API 키 저장됨' : '⚠️ API 키 미설정'} · 오늘 ${gc.calls_today}/${gc.daily_limit}회 사용`;
+      }
+      const cp = appState.coupang_config;
+      if (cp) {
+        document.getElementById('cp-enabled').checked = cp.enabled;
+        document.getElementById('cp-status').textContent = `${cp.keys_set ? '✅ 쿠팡 API 키 저장됨' : '⚠️ API 키 미설정'} · 누적 수집 ${cp.fetched_count}건`;
       }
     }
 
@@ -1055,6 +1077,36 @@
       document.getElementById('gem-key').value = '';
       await fetchState();
       syncPublishForm();
+    });
+
+    document.getElementById('coupang-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/coupang-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: document.getElementById('cp-enabled').checked,
+          access_key: document.getElementById('cp-access').value || null,
+          secret_key: document.getElementById('cp-secret').value || null
+        })
+      });
+      document.getElementById('cp-access').value = '';
+      document.getElementById('cp-secret').value = '';
+      await fetchState();
+      syncPublishForm();
+    });
+
+    document.getElementById('btn-coupang-pull').addEventListener('click', async () => {
+      const el = document.getElementById('cp-status');
+      el.textContent = '⏳ 쿠팡 골드박스 특가 수집 중...';
+      try {
+        const res = await apiFetch('/api/coupang-pull', { method: 'POST' });
+        const data = await res.json();
+        el.textContent = data.ok ? `✅ ${data.campaign_id} 자동 수집 완료!` : `⚠️ ${data.message}`;
+      } catch (err) {
+        el.textContent = `❌ 오류: ${err.message}`;
+      }
+      await fetchState();
     });
 
     const modal = document.getElementById('hire-modal');

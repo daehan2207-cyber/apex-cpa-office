@@ -184,6 +184,13 @@ impl Default for GeminiConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CoupangConfig {
+    pub enabled: bool,
+    pub keys_set: bool,
+    pub fetched_count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficeState {
     pub running: bool,
@@ -204,6 +211,8 @@ pub struct OfficeState {
     pub trending_keywords: Vec<String>,
     #[serde(default)]
     pub gemini_config: GeminiConfig,
+    #[serde(default)]
+    pub coupang_config: CoupangConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,6 +271,13 @@ pub struct UpdateGeminiConfigPayload {
     pub enabled: Option<bool>,
     pub api_key: Option<String>,
     pub daily_limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCoupangConfigPayload {
+    pub enabled: Option<bool>,
+    pub access_key: Option<String>,
+    pub secret_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
