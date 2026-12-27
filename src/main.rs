@@ -25,9 +25,10 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use crate::models::{
-    Campaign, CampaignStatus, EngineConfigPayload, HireStaffPayload, InjectOfferPayload,
-    OfficeState, UpdateAutoSchedulePayload, UpdateCoupangConfigPayload, UpdateGeminiConfigPayload,
-    UpdatePublishConfigPayload, UpdateStaffPayload,
+    AddChannelAccountPayload, Campaign, CampaignStatus, ChannelAccount, EngineConfigPayload,
+    HireStaffPayload, InjectOfferPayload, OfficeState, UpdateAutoSchedulePayload,
+    UpdateCoupangConfigPayload, UpdateGeminiConfigPayload, UpdatePublishConfigPayload,
+    UpdateStaffPayload,
 };
 use crate::storage::{Credentials, DurableOffice, SavedOffice};
 
@@ -114,6 +115,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .route("/api/coupang-config", post(update_coupang_config))
         .route("/api/coupang-pull", post(pull_coupang_now))
         .route("/api/autopilot", post(toggle_autopilot))
+        .route("/api/channel-pool", post(add_channel_account))
+        .route("/api/channel-pool/:id/toggle", post(toggle_channel_account))
+        .route("/api/channel-pool/:id", delete(delete_channel_account))
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -1478,6 +1482,90 @@ async fn toggle_autopilot(
                 if next { "success" } else { "warn" },
             );
             Ok(Json(state.office.clone()))
+        })
+        .await
+}
+
+async fn add_channel_account(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Json(payload): Json<AddChannelAccountPayload>,
+) -> Result<(StatusCode, Json<ChannelAccount>), StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    if payload.label.trim().is_empty() || payload.target.trim().is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ctx.office
+        .update(|state| {
+            let id = format!("acc_{}", state.office.channel_pool.len() + 1);
+            let account = ChannelAccount {
+                id: id.clone(),
+                label: payload.label.trim().to_string(),
+                platform: payload.platform.trim().to_ascii_lowercase(),
+                target: payload.target.trim().to_string(),
+                username: payload.username.clone().unwrap_or_default().trim().to_string(),
+                daily_limit: payload.daily_limit.unwrap_or(3).clamp(1, 50),
+                sent_today: 0,
+                consecutive_errors: 0,
+                status: "active".to_string(),
+            };
+            if let Some(sec) = payload.secret.as_deref() {
+                let cleaned = sec.trim().to_string();
+                if !cleaned.is_empty() {
+                    state.credentials.pool_secrets.insert(id, cleaned);
+                }
+            }
+            state.office.channel_pool.push(account.clone());
+            state.office.push_log(
+                "윤검수(다계정풀)",
+                format!(
+                    "🛡️ 수익용 계정 추가: [{}] ({} · 일일 상한 {}건)",
+                    account.label, account.platform, account.daily_limit
+                ),
+                "success",
+            );
+            Ok((StatusCode::CREATED, Json(account)))
+        })
+        .await
+}
+
+async fn toggle_channel_account(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            let Some(acc) = state.office.channel_pool.iter_mut().find(|a| a.id == id) else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            acc.status = if acc.status == "active" {
+                "paused".to_string()
+            } else {
+                acc.consecutive_errors = 0;
+                "active".to_string()
+            };
+            Ok(StatusCode::OK)
+        })
+        .await
+}
+
+async fn delete_channel_account(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    ctx.office
+        .update(|state| {
+            let before = state.office.channel_pool.len();
+            state.office.channel_pool.retain(|a| a.id != id);
+            state.credentials.pool_secrets.remove(&id);
+            if state.office.channel_pool.len() == before {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            Ok(StatusCode::NO_CONTENT)
         })
         .await
 }

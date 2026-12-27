@@ -192,6 +192,19 @@ pub struct CoupangConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAccount {
+    pub id: String,
+    pub label: String,
+    pub platform: String,
+    pub target: String,
+    pub username: String,
+    pub daily_limit: u32,
+    pub sent_today: u32,
+    pub consecutive_errors: u32,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficeState {
     pub running: bool,
     pub manual_qa: bool,
@@ -213,6 +226,8 @@ pub struct OfficeState {
     pub gemini_config: GeminiConfig,
     #[serde(default)]
     pub coupang_config: CoupangConfig,
+    #[serde(default)]
+    pub channel_pool: Vec<ChannelAccount>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,6 +293,16 @@ pub struct UpdateCoupangConfigPayload {
     pub enabled: Option<bool>,
     pub access_key: Option<String>,
     pub secret_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddChannelAccountPayload {
+    pub label: String,
+    pub platform: String,
+    pub target: String,
+    pub username: Option<String>,
+    pub secret: Option<String>,
+    pub daily_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

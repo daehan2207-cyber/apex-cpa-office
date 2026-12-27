@@ -25,6 +25,8 @@ pub struct Credentials {
     pub coupang_access_key: String,
     #[serde(default)]
     pub coupang_secret_key: String,
+    #[serde(default)]
+    pub pool_secrets: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

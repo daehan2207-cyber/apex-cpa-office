@@ -306,6 +306,7 @@ impl OfficeState {
             trending_keywords: Vec::new(),
             gemini_config: crate::models::GeminiConfig::default(),
             coupang_config: crate::models::CoupangConfig::default(),
+            channel_pool: Vec::new(),
         };
         state.push_log(
             "한대표(CEO)",

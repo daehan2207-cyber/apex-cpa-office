@@ -263,6 +263,27 @@
           </div>
           <div id="pub-save-msg" class="muted"></div>
         </form>
+
+        <div class="subcard" style="display:flex; flex-direction:column; gap:10px;">
+          <div>
+            <strong>🛡️ 수익용 다계정 풀 (개인 계정 보호 · 정지 분산)</strong>
+            <div class="muted">개인 본계정 대신 수익 전용 계정(텔레그램/워드프레스/유튜브 브랜드 채널 등)을 여러 개 등록해 일일 상한선을 분산 관리합니다.</div>
+          </div>
+          <form id="pool-form" class="grid-2" style="gap:8px;">
+            <input id="pool-label" required placeholder="계정 별칭 (예: 수익용 텔레그램 #2)" />
+            <select id="pool-platform">
+              <option value="telegram">Telegram 채널</option>
+              <option value="wordpress">WordPress 블로그</option>
+              <option value="webhook">Webhook / YouTube 워커</option>
+            </select>
+            <input id="pool-target" required placeholder="대상 (@채널ID 또는 사이트/웹훅 URL)" />
+            <input id="pool-limit" type="number" min="1" max="50" value="3" placeholder="일일 상한선 (기본 3건)" />
+            <input id="pool-user" placeholder="아이디 (워드프레스인 경우)" />
+            <input id="pool-secret" type="password" placeholder="토큰 / 앱 비밀번호 (서버 격리 저장)" />
+            <button type="submit" class="primary" style="grid-column: span 2;">+ 수익용 계정 풀에 추가</button>
+          </form>
+          <div id="pool-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+        </div>
       </div>
     </section>
 
@@ -639,7 +660,26 @@
       renderPipeline();
       renderQa();
       renderEvolve();
+      renderPool();
       renderLogs();
+    }
+
+    function renderPool() {
+      const el = document.getElementById('pool-list');
+      if (!el) return;
+      const list = appState.channel_pool || [];
+      el.innerHTML = list.length ? list.map(a => `
+        <div class="card row" style="padding:8px 12px;">
+          <div>
+            <strong>${escapeHtml(a.label)}</strong> <span class="tag">${escapeHtml(a.platform)}</span>
+            <div class="muted">${escapeHtml(a.target)} · 오늘 ${a.sent_today}/${a.daily_limit}건 · 상태: ${escapeHtml(a.status)}</div>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button onclick="togglePoolAccount('${escapeHtml(a.id)}')">${a.status === 'active' ? '일시중지' : '활성화'}</button>
+            <button onclick="deletePoolAccount('${escapeHtml(a.id)}')">삭제</button>
+          </div>
+        </div>
+      `).join('') : '<div class="muted">등록된 추가 수익 계정이 없습니다.</div>';
     }
 
     function renderEvolve() {
@@ -1114,6 +1154,32 @@
       } catch (err) {
         el.textContent = `❌ 오류: ${err.message}`;
       }
+      await fetchState();
+    });
+
+    window.togglePoolAccount = async (id) => {
+      await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}/toggle`, { method: 'POST' });
+      await fetchState();
+    };
+    window.deletePoolAccount = async (id) => {
+      await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await fetchState();
+    };
+    document.getElementById('pool-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await apiFetch('/api/channel-pool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: document.getElementById('pool-label').value,
+          platform: document.getElementById('pool-platform').value,
+          target: document.getElementById('pool-target').value,
+          username: document.getElementById('pool-user').value || null,
+          secret: document.getElementById('pool-secret').value || null,
+          daily_limit: Number(document.getElementById('pool-limit').value) || 3
+        })
+      });
+      e.target.reset();
       await fetchState();
     });
 

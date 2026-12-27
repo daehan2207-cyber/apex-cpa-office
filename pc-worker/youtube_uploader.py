@@ -32,8 +32,15 @@ def get_youtube_service(client_secrets: str = "client_secrets.json", token_file:
     return build("youtube", "v3", credentials=creds)
 
 
-def upload_short(video_path: str, title: str, description: str, privacy: str = "private"):
-    youtube = get_youtube_service()
+def upload_short(
+    video_path: str,
+    title: str,
+    description: str,
+    privacy: str = "private",
+    account: str = "default",
+):
+    safe_acc = "".join(c for c in account if c.isalnum() or c in ("-", "_")) or "default"
+    youtube = get_youtube_service(token_file=f"yt_token_{safe_acc}.json")
     body = {
         "snippet": {
             "title": title[:100],
@@ -46,7 +53,7 @@ def upload_short(video_path: str, title: str, description: str, privacy: str = "
     media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
     req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     resp = req.execute()
-    print(f"[YouTube 업로드 완료] https://youtube.com/shorts/{resp['id']}")
+    print(f"[YouTube 업로드 완료 ({safe_acc})] https://youtube.com/shorts/{resp['id']}")
     return resp["id"]
 
 
@@ -56,5 +63,6 @@ if __name__ == "__main__":
     p.add_argument("--title", required=True)
     p.add_argument("--desc", default="")
     p.add_argument("--privacy", default="private", choices=["private", "unlisted", "public"])
+    p.add_argument("--account", default="default", help="수익용 유튜브 브랜드 채널 별칭")
     args = p.parse_args()
-    upload_short(args.file, args.title, args.desc, args.privacy)
+    upload_short(args.file, args.title, args.desc, args.privacy, args.account)
