@@ -103,8 +103,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let app = Router::new()
         .route("/", get(serve_index))
         .route("/health", get(|| async { StatusCode::OK }))
+        .route("/go/:id", get(serve_bridge_page))
+        .route("/go/:id/out", get(track_bridge_click))
+        .route("/postback", get(handle_postback))
         .route("/api/firebase-config", get(serve_firebase_config))
         .route("/api/state", get(get_state))
+        .route("/api/trends/refresh", post(refresh_trends))
         .route("/api/engine/toggle", post(toggle_engine))
         .route("/api/engine/config", post(update_engine_config))
         .route("/api/publish-config", post(update_publish_config))
@@ -883,6 +887,198 @@ async fn clear_logs(
         .update(|state| {
             state.office.logs.clear();
             Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+async fn serve_bridge_page(
+    State(ctx): State<AppContext>,
+    Path(id): Path<String>,
+) -> Result<Html<String>, StatusCode> {
+    let camp = ctx
+        .office
+        .read(|state| state.office.campaigns.iter().find(|c| c.id == id).cloned())
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let title = escape_html(&camp.title);
+    let category = escape_html(&camp.category);
+    let copy = escape_html(&camp.copy_draft);
+    let id_esc = escape_html(&camp.id);
+    let is_kr = camp.title.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    let cta_label = if is_kr {
+        "핵심 혜택 지금 바로 확인하기 →"
+    } else {
+        "Check Official Offer & Benefits →"
+    };
+    let disclosure = if is_kr {
+        "※ 본 페이지는 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다."
+    } else {
+        "Disclosure: This page contains affiliate links. We may earn a commission at no extra cost to you."
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{title}</title>
+<style>
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#f1f5f9; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }}
+  .box {{ max-width:560px; width:100%; background:#162032; border:1px solid #293548; border-radius:16px; padding:28px; box-shadow:0 20px 40px rgba(0,0,0,0.4); }}
+  .tag {{ display:inline-block; background:#1d4ed8; color:#fff; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700; margin-bottom:12px; }}
+  h1 {{ margin:0 0 12px; font-size:22px; line-height:1.35; }}
+  p {{ color:#cbd5e1; font-size:15px; line-height:1.6; margin:0 0 22px; }}
+  .cta {{ display:block; text-align:center; background:linear-gradient(90deg,#3b82f6,#10b981); color:#fff; text-decoration:none; padding:15px 20px; border-radius:10px; font-weight:700; font-size:16px; }}
+  .disc {{ margin-top:16px; font-size:12px; color:#64748b; }}
+</style>
+</head>
+<body>
+  <div class="box">
+    <span class="tag">{category} · {id_esc}</span>
+    <h1>{title}</h1>
+    <p>{copy}</p>
+    <a class="cta" href="/go/{id_esc}/out">{cta_label}</a>
+    <div class="disc">{disclosure}</div>
+  </div>
+</body>
+</html>"#
+    );
+    Ok(Html(html))
+}
+
+async fn track_bridge_click(
+    State(ctx): State<AppContext>,
+    Path(id): Path<String>,
+) -> Result<axum::response::Redirect, StatusCode> {
+    let target = ctx
+        .office
+        .update(|state| {
+            let office = &mut state.office;
+            office.ensure_angle_stats();
+            let Some(idx) = office.campaigns.iter().position(|c| c.id == id) else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            office.campaigns[idx].real_clicks += 1;
+            office.stats.real_clicks += 1;
+            let angle_name = office.campaigns[idx].angle.clone();
+            let title = office.campaigns[idx].title.clone();
+            let target = office.campaigns[idx].tracking_url.clone();
+            if let Some(a) = office.angle_stats.iter_mut().find(|x| x.name == angle_name) {
+                a.real_clicks += 1;
+            }
+            office.push_log(
+                "정데이터(실클릭)",
+                format!("👆 {} [{}] 실제 방문자 클릭 발생! (누적 {}클릭)", id, title, office.stats.real_clicks),
+                "success",
+            );
+            Ok(target)
+        })
+        .await?;
+    Ok(axum::response::Redirect::temporary(&target))
+}
+
+#[derive(Deserialize)]
+struct PostbackQuery {
+    subid: Option<String>,
+    payout: Option<u64>,
+}
+
+async fn handle_postback(
+    State(ctx): State<AppContext>,
+    axum::extract::Query(q): axum::extract::Query<PostbackQuery>,
+) -> Result<StatusCode, StatusCode> {
+    let subid = q.subid.unwrap_or_default();
+    if subid.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ctx.office
+        .update(|state| {
+            let office = &mut state.office;
+            office.ensure_angle_stats();
+            let Some(idx) = office.campaigns.iter().position(|c| c.sub_id == subid) else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            let payout = q.payout.unwrap_or(office.campaigns[idx].payout);
+            office.campaigns[idx].real_conversions += 1;
+            office.stats.real_conversions += 1;
+            office.stats.real_revenue += payout;
+            let angle_name = office.campaigns[idx].angle.clone();
+            let cid = office.campaigns[idx].id.clone();
+            if let Some(a) = office.angle_stats.iter_mut().find(|x| x.name == angle_name) {
+                a.real_conversions += 1;
+                a.real_revenue += payout;
+            }
+            office.push_log(
+                "정데이터(실전환)",
+                format!("💰 {} S2S 전환 확정! +{} (누적 실수익 {})", cid, payout, office.stats.real_revenue),
+                "success",
+            );
+            Ok(StatusCode::OK)
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+struct TrendsQuery {
+    geo: Option<String>,
+}
+
+async fn refresh_trends(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    query: Option<axum::extract::Query<TrendsQuery>>,
+) -> Result<Json<Vec<String>>, StatusCode> {
+    verify_owner(&ctx, &headers).await?;
+    let geos: Vec<&str> = match query.and_then(|q| q.0.geo).as_deref() {
+        Some("KR") => vec!["KR"],
+        Some("US") => vec!["US"],
+        Some("JP") => vec!["JP"],
+        Some("GB") => vec!["GB"],
+        _ => vec!["US", "KR"],
+    };
+
+    let mut collected: Vec<String> = Vec::new();
+    for geo in geos {
+        let url = format!("https://trends.google.com/trending/rss?geo={}", geo);
+        if let Ok(resp) = ctx.http.get(&url).send().await {
+            if let Ok(xml) = resp.text().await {
+                for item in xml.split("<item>").skip(1).take(5) {
+                    if let Some(start) = item.find("<title>") {
+                        if let Some(end) = item[start + 7..].find("</title>") {
+                            let kw = item[start + 7..start + 7 + end]
+                                .trim()
+                                .trim_start_matches("<![CDATA[")
+                                .trim_end_matches("]]>")
+                                .trim()
+                                .to_string();
+                            if !kw.is_empty() && !collected.contains(&kw) {
+                                collected.push(format!("[{}] {}", geo, kw));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ctx.office
+        .update(|state| {
+            state.office.trending_keywords = collected.clone();
+            state.office.push_log(
+                "서탐색(글로벌트렌드)",
+                format!("🌍 글로벌 실시간 트렌드 {}건 수집 완료", collected.len()),
+                "info",
+            );
+            Ok(Json(collected.clone()))
         })
         .await
 }

@@ -234,13 +234,50 @@ impl OfficeState {
                 fetching: false,
                 last_feed_status: "대기 중 (시트 URL 미설정)".to_string(),
             },
+            angle_stats: default_angle_stats(),
+            trending_keywords: Vec::new(),
         };
         state.push_log(
             "한대표(CEO)",
-            "APEX CPA AI 마케팅 사무실(Rust Engine + 최미디어 + 실발행 모듈) 가동 시작!",
+            "APEX CPA AI 마케팅 사무실(자가 진화 Multi-Armed Bandit + 동적 퍼널) 가동 시작!",
             "success",
         );
         state
+    }
+
+    pub fn ensure_angle_stats(&mut self) {
+        if self.angle_stats.is_empty() {
+            self.angle_stats = default_angle_stats();
+        }
+    }
+
+    pub fn pick_best_angle(&mut self) -> (String, String) {
+        self.ensure_angle_stats();
+        // 25% 탐색(Exploration): 아직 실험이 적은 앵글 시도 / 75% 활용(Exploitation): 최고 성과 앵글 선택
+        let explore = (self.campaign_seq % 4) == 0;
+        let chosen_idx = if explore {
+            self.angle_stats
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, a)| a.campaigns)
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        } else {
+            self.angle_stats
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, a)| {
+                    let denom = a.campaigns.max(1);
+                    ((a.real_clicks + a.real_conversions * 5) * 100) / denom
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        };
+        self.angle_stats[chosen_idx].campaigns += 1;
+        (
+            self.angle_stats[chosen_idx].name.clone(),
+            self.angle_stats[chosen_idx].label.clone(),
+        )
     }
 
     pub fn push_log(&mut self, actor: &str, message: impl Into<String>, tone: &str) {
@@ -309,28 +346,42 @@ impl OfficeState {
                 )
             });
 
+        let (angle_name, angle_label) = self.pick_best_angle();
+        let trend_keyword = self.trending_keywords.first().cloned();
+        let trend_prefix = trend_keyword
+            .as_ref()
+            .map(|kw| format!("[실시간 이슈: {}] ", kw))
+            .unwrap_or_default();
+
         let copy_draft = if is_demo && sample.has_risk_word {
             format!(
                 "[{}] 무조건 효과 보는 {}! 지금 신청하면 100% 혜택 지급. (자세히 보기)",
                 category, title
             )
         } else {
+            let hook = match angle_name.as_str() {
+                "loss_aversion" => format!("모르면 그대로 손해 보는 {} 핵심 조건!", title),
+                "comparison" => format!("{} vs 일반 상품 — 실제 혜택 3가지 1분 비교", title),
+                "urgency" => format!("지금 확인 안 하면 놓치는 {} 실시간 혜택", title),
+                "social_proof" => format!("실제 이용자들이 먼저 찾는 {} 핵심 포인트 요약", title),
+                _ => format!("초보자도 1분 만에 끝내는 {} 신청 가이드", title),
+            };
             format!(
-                "[{} 핵심 비교] {} — 실제 조건과 신청 전 체크포인트를 1분 요약으로 정리했습니다. ※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다.",
-                category, title
+                "{}[{} · {}] {} ※ 본 포스팅은 제휴마케팅 활동의 일환으로 수수료를 제공받을 수 있습니다.",
+                trend_prefix, category, angle_label, hook
             )
         };
 
         let media = MediaAssets {
             card_headline: title.clone(),
-            card_subtext: format!("{} · 예상 단가 ₩{}", category, payout),
+            card_subtext: format!("{} · {} · 단가 ₩{}", category, angle_label, payout),
             shortform_script: format!(
-                "{} 안내입니다.\n신청 조건은 고정댓글 링크에서 확인하세요.\n제휴 활동으로 수수료를 제공받을 수 있습니다.",
-                title
+                "{}{}\n[핵심] {}\n신청 조건은 고정댓글 링크에서 확인하세요.\n제휴 활동으로 수수료를 제공받을 수 있습니다.",
+                trend_prefix, title, angle_label
             ),
             srt_subtitles: format!(
-                "1\n00:00:00,000 --> 00:00:04,000\n{} 안내\n\n2\n00:00:04,000 --> 00:00:09,000\n신청 조건은 고정댓글 링크에서 확인하세요\n\n3\n00:00:09,000 --> 00:00:15,000\n제휴 활동으로 수수료를 제공받을 수 있습니다\n",
-                title
+                "1\n00:00:00,000 --> 00:00:04,000\n{}\n\n2\n00:00:04,000 --> 00:00:09,000\n{}\n\n3\n00:00:09,000 --> 00:00:15,000\n고정댓글 링크에서 바로 확인하세요\n",
+                title, angle_label
             ),
             rendered: false,
         };
@@ -359,6 +410,10 @@ impl OfficeState {
             is_demo,
             publish_config_revision: None,
             next_link_check_at: None,
+            angle: angle_name,
+            trend_keyword,
+            real_clicks: 0,
+            real_conversions: 0,
             created_at: Utc::now().to_rfc3339(),
             published_at: None,
         };
@@ -697,4 +752,64 @@ mod tests {
         assert!(svg.contains("<svg"));
         assert!(svg.contains(&updated.id));
     }
+
+    #[test]
+    fn bandit_prefers_higher_converting_angle() {
+        let mut state = OfficeState::new(false, String::new(), String::new());
+        state.campaign_seq = 101; // not divisible by 4 -> exploitation
+        for a in &mut state.angle_stats {
+            a.campaigns = 2;
+        }
+        if let Some(comp) = state.angle_stats.iter_mut().find(|a| a.name == "comparison") {
+            comp.real_clicks = 15;
+            comp.real_conversions = 3;
+        }
+        let (picked, _) = state.pick_best_angle();
+        assert_eq!(picked, "comparison");
+    }
+}
+
+pub fn default_angle_stats() -> Vec<crate::models::AngleStat> {
+    vec![
+        crate::models::AngleStat {
+            name: "loss_aversion".into(),
+            label: "손실회피형 (Loss Aversion)".into(),
+            campaigns: 0,
+            real_clicks: 0,
+            real_conversions: 0,
+            real_revenue: 0,
+        },
+        crate::models::AngleStat {
+            name: "comparison".into(),
+            label: "수치비교형 (Comparison)".into(),
+            campaigns: 0,
+            real_clicks: 0,
+            real_conversions: 0,
+            real_revenue: 0,
+        },
+        crate::models::AngleStat {
+            name: "urgency".into(),
+            label: "긴급마감형 (Urgency)".into(),
+            campaigns: 0,
+            real_clicks: 0,
+            real_conversions: 0,
+            real_revenue: 0,
+        },
+        crate::models::AngleStat {
+            name: "social_proof".into(),
+            label: "후기요약형 (Social Proof)".into(),
+            campaigns: 0,
+            real_clicks: 0,
+            real_conversions: 0,
+            real_revenue: 0,
+        },
+        crate::models::AngleStat {
+            name: "beginner_tip".into(),
+            label: "초보자꿀팁형 (Quick Guide)".into(),
+            campaigns: 0,
+            real_clicks: 0,
+            real_conversions: 0,
+            real_revenue: 0,
+        },
+    ]
 }

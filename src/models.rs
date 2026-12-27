@@ -87,6 +87,16 @@ pub struct PublishResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AngleStat {
+    pub name: String,
+    pub label: String,
+    pub campaigns: u64,
+    pub real_clicks: u64,
+    pub real_conversions: u64,
+    pub real_revenue: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Campaign {
     pub id: String,
     pub title: String,
@@ -106,6 +116,14 @@ pub struct Campaign {
     pub is_demo: bool,
     pub publish_config_revision: Option<u64>,
     pub next_link_check_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub angle: String,
+    #[serde(default)]
+    pub trend_keyword: Option<String>,
+    #[serde(default)]
+    pub real_clicks: u64,
+    #[serde(default)]
+    pub real_conversions: u64,
     pub created_at: String,
     pub published_at: Option<String>,
 }
@@ -127,6 +145,12 @@ pub struct OfficeStats {
     pub media_generated: u64,
     pub revenue: u64,
     pub clicks: u64,
+    #[serde(default)]
+    pub real_clicks: u64,
+    #[serde(default)]
+    pub real_conversions: u64,
+    #[serde(default)]
+    pub real_revenue: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +179,10 @@ pub struct OfficeState {
     pub publish_config: PublishChannelsConfig,
     pub publish_config_revision: u64,
     pub auto_schedule: AutoScheduleConfig,
+    #[serde(default)]
+    pub angle_stats: Vec<AngleStat>,
+    #[serde(default)]
+    pub trending_keywords: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
