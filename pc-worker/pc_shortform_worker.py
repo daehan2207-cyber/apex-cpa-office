@@ -154,11 +154,11 @@ def generate_visual_poster(
         y_cursor += 92
 
     # 3. 중앙 글래스 정보 카드
-    card_top, card_bot = 660, 1140
+    card_top, card_bot = 540, 980
     draw.rounded_rectangle([80, card_top, 1000, card_bot], radius=36, fill="#162033", outline="#334155", width=3)
-    draw.rounded_rectangle([120, card_top + 48, 410, card_top + 108], radius=16, fill="#059669")
+    draw.rounded_rectangle([120, card_top + 42, 410, card_top + 100], radius=16, fill="#059669")
     badge2 = "오늘의 체크포인트" if is_korean else "Key Highlights"
-    draw.text((265, card_top + 78), badge2, font=f_card_b, fill="#ffffff", anchor="mm")
+    draw.text((265, card_top + 71), badge2, font=f_card_b, fill="#ffffff", anchor="mm")
 
     bullets = (
         [
@@ -173,10 +173,10 @@ def generate_visual_poster(
             "3. Official link in pinned comment",
         ]
     )
-    by = card_top + 165
+    by = card_top + 150
     for b_line in bullets:
         draw.text((125, by), b_line, font=f_card_h, fill="#e2e8f0")
-        by += 95
+        by += 86
 
     # 4. 하단 고정댓글 CTA 박스 (YouTube/Reels UI 피해서 1620~1730 배치)
     cta_text = "고정댓글 링크에서 지금 바로 확인하세요" if is_korean else "Check the pinned comment link now"
@@ -262,7 +262,7 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     # 진행바 애니메이션 + 중앙 하단 고대비 자막
     vf_filter = (
         f"drawbox=x=0:y=0:w='min(iw,iw*t/15)':h=14:color=#10b981@0.95:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=22,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&H99000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=120'"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=18,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&HAA000000,BorderStyle=4,Outline=0,Shadow=0,Alignment=2,MarginV=68'"
     )
 
     cmd = [
