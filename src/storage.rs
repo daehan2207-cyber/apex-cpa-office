@@ -40,11 +40,12 @@ impl DurableOffice {
                 std::env::var("APEX_STATE_OBJECT").unwrap_or_else(|_| "office.json".into());
             Backend::Cloud(Box::new(CloudStore::new(http, &bucket, &object)?))
         } else {
-            if std::env::var_os("K_SERVICE").is_some() {
-                return Err("Cloud Run requires APEX_STATE_BUCKET".into());
-            }
-            let path =
-                std::env::var("APEX_STATE_FILE").unwrap_or_else(|_| "data/office.json".into());
+            let default_path = if std::env::var_os("K_SERVICE").is_some() {
+                "/tmp/apex-office.json"
+            } else {
+                "data/office.json"
+            };
+            let path = std::env::var("APEX_STATE_FILE").unwrap_or_else(|_| default_path.into());
             Backend::Local(LocalStore::open(PathBuf::from(path))?)
         };
         Self::open_backend(store, initial).await
