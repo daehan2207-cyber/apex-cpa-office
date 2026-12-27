@@ -18,27 +18,30 @@ const CLAIM_TIMEOUT: Duration = Duration::minutes(5);
 #[derive(Clone)]
 enum Destination {
     Telegram {
+        label: String,
         chat: String,
         token: String,
     },
     WordPress {
+        label: String,
         url: String,
         username: String,
         password: String,
         draft: bool,
     },
     Webhook {
+        label: String,
         url: String,
         token: String,
     },
 }
 
 impl Destination {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
-            Self::Telegram { .. } => "Telegram",
-            Self::WordPress { .. } => "WordPress",
-            Self::Webhook { .. } => "Webhook",
+            Self::Telegram { label, .. }
+            | Self::WordPress { label, .. }
+            | Self::Webhook { label, .. } => label,
         }
     }
 }
@@ -52,6 +55,7 @@ fn destinations(state: &SavedOffice, ctx: &AppContext) -> Vec<Destination> {
         .unwrap_or(&state.credentials.telegram);
     if config.telegram_enabled && !config.telegram_chat_id.is_empty() && !telegram.is_empty() {
         destinations.push(Destination::Telegram {
+            label: "Telegram".into(),
             chat: config.telegram_chat_id.clone(),
             token: telegram.into(),
         });
@@ -66,6 +70,7 @@ fn destinations(state: &SavedOffice, ctx: &AppContext) -> Vec<Destination> {
         && !wordpress.is_empty()
     {
         destinations.push(Destination::WordPress {
+            label: "WordPress".into(),
             url: format!(
                 "{}/wp-json/wp/v2/posts",
                 config.wp_site_url.trim_end_matches('/')
@@ -77,9 +82,51 @@ fn destinations(state: &SavedOffice, ctx: &AppContext) -> Vec<Destination> {
     }
     if config.webhook_enabled && !config.webhook_url.is_empty() {
         destinations.push(Destination::Webhook {
+            label: "Webhook".into(),
             url: config.webhook_url.clone(),
             token: ctx.webhook_token.clone(),
         });
+    }
+    for acc in &state.office.channel_pool {
+        if acc.status != "active" || acc.sent_today >= acc.daily_limit {
+            continue;
+        }
+        let secret = state
+            .credentials
+            .pool_secrets
+            .get(&acc.id)
+            .cloned()
+            .unwrap_or_default();
+        match acc.platform.as_str() {
+            "telegram" if !acc.target.is_empty() && !secret.is_empty() => {
+                destinations.push(Destination::Telegram {
+                    label: format!("Telegram:{}", acc.label),
+                    chat: acc.target.clone(),
+                    token: secret,
+                });
+            }
+            "wordpress" if !acc.target.is_empty() && !acc.username.is_empty() && !secret.is_empty() => {
+                destinations.push(Destination::WordPress {
+                    label: format!("WordPress:{}", acc.label),
+                    url: format!("{}/wp-json/wp/v2/posts", acc.target.trim_end_matches('/')),
+                    username: acc.username.clone(),
+                    password: secret,
+                    draft: config.wp_post_status == "draft",
+                });
+            }
+            "webhook" if !acc.target.is_empty() => {
+                destinations.push(Destination::Webhook {
+                    label: format!("Webhook:{}", acc.label),
+                    url: acc.target.clone(),
+                    token: if secret.is_empty() {
+                        ctx.webhook_token.clone()
+                    } else {
+                        secret
+                    },
+                });
+            }
+            _ => {}
+        }
     }
     destinations
 }
@@ -265,7 +312,15 @@ pub async fn dispatch_next(ctx: &AppContext) {
     else {
         return;
     };
-    let result = send(&ctx.http, &destination, &campaign, attempt, false).await;
+    let result = send(
+        &ctx.http,
+        &destination,
+        &campaign,
+        attempt,
+        false,
+        ctx.public_base_url.as_deref(),
+    )
+    .await;
     // Persist the result before another request can claim a delivery. A failed
     // write leaves the persisted claim reserved for reconciliation.
     for _ in 0..3 {
@@ -328,7 +383,10 @@ fn claim_next(
     let revision = office.publish_config_revision;
     for campaign in office.campaigns.iter_mut().rev() {
         if campaign.is_demo
+            || !campaign.qa_checks.forbidden_words_ok
+            || !campaign.qa_checks.disclosure_tag_ok
             || !campaign.qa_checks.link_health_ok
+            || !campaign.qa_checks.media_ready_ok
             || !matches!(
                 campaign.status,
                 CampaignStatus::ReadyToPublish | CampaignStatus::Publishing
@@ -479,8 +537,9 @@ async fn send(
     campaign: &Campaign,
     attempt: u32,
     test: bool,
+    public_base_url: Option<&str>,
 ) -> SendResult {
-    let request = request_for(http, target, campaign, test);
+    let request = request_for(http, target, campaign, test, public_base_url);
     let response = request.send().await;
     let Ok(response) = response else {
         return result(
@@ -547,17 +606,27 @@ async fn send(
     result(DeliveryStatus::Sent, format!("전송 성공 (HTTP {status})"))
 }
 
+fn publish_link(campaign: &Campaign, public_base_url: Option<&str>) -> String {
+    match public_base_url {
+        Some(base) if !base.trim().is_empty() && !campaign.is_demo => {
+            format!("{}/go/{}", base.trim_end_matches('/'), campaign.id)
+        }
+        _ => campaign.tracking_url.clone(),
+    }
+}
+
 fn request_for(
     http: &Client,
     target: &Destination,
     campaign: &Campaign,
     test: bool,
+    public_base_url: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let title = escape_xml(&campaign.title);
     let copy = escape_xml(&campaign.copy_draft);
-    let link = escape_xml(&campaign.tracking_url);
+    let link = escape_xml(&publish_link(campaign, public_base_url));
     match target {
-        Destination::Telegram { chat, token } => {
+        Destination::Telegram { chat, token, .. } => {
             let text = if test {
                 title
             } else {
@@ -573,6 +642,7 @@ fn request_for(
             username,
             password,
             draft,
+            ..
         } => {
             let content = if test {
                 copy
@@ -586,7 +656,7 @@ fn request_for(
                     "status": if *draft || test { "draft" } else { "publish" },
                 }))
         }
-        Destination::Webhook { url, token } => {
+        Destination::Webhook { url, token, .. } => {
             let mut request = http.post(url).timeout(std::time::Duration::from_secs(180));
             if !token.is_empty() {
                 request = request.bearer_auth(token);
@@ -614,7 +684,7 @@ pub async fn test_publish(ctx: &AppContext) -> Vec<PublishResult> {
     campaign.copy_draft = "APEX CPA 채널 연결 테스트입니다.".into();
     let mut results = Vec::new();
     for target in targets {
-        let response = send(&ctx.http, &target, &campaign, 1, true).await;
+        let response = send(&ctx.http, &target, &campaign, 1, true, ctx.public_base_url.as_deref()).await;
         let mut entry = queued_result(target.name());
         entry.status = response.status;
         entry.detail = response.detail;
@@ -645,6 +715,7 @@ mod tests {
 
     fn webhook(url: String) -> Destination {
         Destination::Webhook {
+            label: "Webhook".into(),
             url,
             token: String::new(),
         }
@@ -725,6 +796,7 @@ mod tests {
             campaign,
             1,
             false,
+            None,
         )
         .await;
         assert_eq!(limited.status, DeliveryStatus::RetryScheduled);
@@ -735,6 +807,7 @@ mod tests {
             campaign,
             MAX_ATTEMPTS,
             false,
+            None,
         )
         .await;
         assert_eq!(stopped.status, DeliveryStatus::Failed);
@@ -744,10 +817,11 @@ mod tests {
             campaign,
             1,
             false,
+            None,
         )
         .await;
         assert_eq!(accepted.status, DeliveryStatus::Sent);
-        let uncertain = send(&http, &webhook(format!("{url}/error")), campaign, 1, false).await;
+        let uncertain = send(&http, &webhook(format!("{url}/error")), campaign, 1, false, None).await;
         assert_eq!(uncertain.status, DeliveryStatus::Uncertain);
         assert!(uncertain.retry_at.is_none());
         server.abort();

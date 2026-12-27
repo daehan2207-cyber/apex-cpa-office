@@ -45,6 +45,8 @@ struct AppContext {
     telegram_env: Option<String>,
     wordpress_env: Option<String>,
     webhook_token: String,
+    postback_secret: String,
+    public_base_url: Option<String>,
     affiliate_hosts: HashSet<String>,
     token_cache: Arc<RwLock<HashMap<String, Instant>>>,
 }
@@ -81,9 +83,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             ),
             credentials: Credentials::default(),
             seen_feed_links: Default::default(),
+            seen_postback_txs: Default::default(),
         },
     )
     .await?;
+    let webhook_token = setting("APEX_WEBHOOK_TOKEN").unwrap_or_default();
+    let postback_secret = setting("APEX_POSTBACK_SECRET").unwrap_or_else(|| webhook_token.clone());
     let ctx = AppContext {
         office: Arc::new(office),
         http,
@@ -91,7 +96,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         owner_email: setting("APEX_OWNER_EMAIL").unwrap_or_else(|| OWNER_EMAIL.to_string()),
         telegram_env,
         wordpress_env,
-        webhook_token: setting("APEX_WEBHOOK_TOKEN").unwrap_or_default(),
+        webhook_token,
+        postback_secret,
+        public_base_url: setting("APEX_PUBLIC_BASE_URL"),
         affiliate_hosts: setting("APEX_AFFILIATE_HOSTS")
             .unwrap_or_default()
             .split(',')
@@ -916,6 +923,17 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn is_bridge_public(status: CampaignStatus) -> bool {
+    matches!(
+        status,
+        CampaignStatus::ReadyToPublish
+            | CampaignStatus::Publishing
+            | CampaignStatus::Published
+            | CampaignStatus::PartiallyPublished
+            | CampaignStatus::DemoComplete
+    )
+}
+
 async fn serve_bridge_page(
     State(ctx): State<AppContext>,
     Path(id): Path<String>,
@@ -925,6 +943,9 @@ async fn serve_bridge_page(
         .read(|state| state.office.campaigns.iter().find(|c| c.id == id).cloned())
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
+    if !is_bridge_public(camp.status) {
+        return Err(StatusCode::NOT_FOUND);
+    }
 
     let title = escape_html(&camp.title);
     let category = escape_html(&camp.category);
@@ -985,6 +1006,9 @@ async fn track_bridge_click(
             let Some(idx) = office.campaigns.iter().position(|c| c.id == id) else {
                 return Err(StatusCode::NOT_FOUND);
             };
+            if !is_bridge_public(office.campaigns[idx].status) {
+                return Err(StatusCode::NOT_FOUND);
+            }
             office.campaigns[idx].real_clicks += 1;
             office.stats.real_clicks += 1;
             let angle_name = office.campaigns[idx].angle.clone();
@@ -1008,24 +1032,74 @@ async fn track_bridge_click(
 struct PostbackQuery {
     subid: Option<String>,
     payout: Option<u64>,
+    tx_id: Option<String>,
+    token: Option<String>,
+}
+
+fn provided_postback_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
+    if let Some(token) = headers.get("x-postback-token").and_then(|v| v.to_str().ok()) {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            let trimmed = bearer.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    query_token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
 }
 
 async fn handle_postback(
     State(ctx): State<AppContext>,
+    headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<PostbackQuery>,
 ) -> Result<StatusCode, StatusCode> {
-    let subid = q.subid.unwrap_or_default();
-    if subid.is_empty() {
+    if ctx.postback_secret.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some(token) = provided_postback_token(&headers, q.token.as_deref()) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if token != ctx.postback_secret {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let subid = q.subid.unwrap_or_default().trim().to_string();
+    let tx_id = q.tx_id.unwrap_or_default().trim().to_string();
+    let Some(payout) = q.payout.filter(|&p| p > 0) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if subid.is_empty() || tx_id.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let dedup_key = format!("{subid}:{tx_id}");
+
     ctx.office
         .update(|state| {
+            if state.seen_postback_txs.contains(&dedup_key) {
+                return Ok(StatusCode::OK);
+            }
             let office = &mut state.office;
             office.ensure_angle_stats();
             let Some(idx) = office.campaigns.iter().position(|c| c.sub_id == subid) else {
                 return Err(StatusCode::NOT_FOUND);
             };
-            let payout = q.payout.unwrap_or(office.campaigns[idx].payout);
+            if state.seen_postback_txs.len() >= 5000 {
+                if let Some(oldest) = state.seen_postback_txs.iter().next().cloned() {
+                    state.seen_postback_txs.remove(&oldest);
+                }
+            }
+            state.seen_postback_txs.insert(dedup_key.clone());
+
+            let office = &mut state.office;
             office.campaigns[idx].real_conversions += 1;
             office.stats.real_conversions += 1;
             office.stats.real_revenue += payout;
@@ -1037,7 +1111,7 @@ async fn handle_postback(
             }
             office.push_log(
                 "정데이터(실전환)",
-                format!("💰 {} S2S 전환 확정! +{} (누적 실수익 {})", cid, payout, office.stats.real_revenue),
+                format!("💰 {} S2S 전환 확정 (tx:{}) +{} (누적 실수익 {})", cid, tx_id, payout, office.stats.real_revenue),
                 "success",
             );
             Ok(StatusCode::OK)
@@ -1136,16 +1210,21 @@ async fn update_gemini_config(
 }
 
 pub(crate) async fn enhance_campaign_with_gemini(ctx: &AppContext, camp_id: &str) {
+    let today = Utc::now().format("%Y-%m-%d").to_string();
     let (api_key, camp_opt) = ctx
         .office
-        .read(|state| {
+        .update(|state| {
+            if state.office.gemini_config.last_call_date != today {
+                state.office.gemini_config.calls_today = 0;
+                state.office.gemini_config.last_call_date = today.clone();
+            }
             let cfg = &state.office.gemini_config;
             let key = std::env::var("GEMINI_API_KEY")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| state.credentials.gemini.clone());
             if !cfg.enabled || key.is_empty() || cfg.calls_today >= cfg.daily_limit {
-                return (String::new(), None);
+                return Ok((String::new(), None));
             }
             let camp = state
                 .office
@@ -1153,9 +1232,10 @@ pub(crate) async fn enhance_campaign_with_gemini(ctx: &AppContext, camp_id: &str
                 .iter()
                 .find(|c| c.id == camp_id)
                 .cloned();
-            (key, camp)
+            Ok((key, camp))
         })
-        .await;
+        .await
+        .unwrap_or_else(|_| (String::new(), None));
 
     let Some(camp) = camp_opt else { return };
     if api_key.is_empty() {
@@ -1213,21 +1293,48 @@ pub(crate) async fn enhance_campaign_with_gemini(ctx: &AppContext, camp_id: &str
     let _ = ctx
         .office
         .update(|state| {
-            state.office.gemini_config.calls_today += 1;
-            if let Some(c) = state.office.campaigns.iter_mut().find(|c| c.id == camp_id) {
-                if let Some(copy) = &new_copy {
-                    c.copy_draft = copy.clone();
-                }
-                if let Some(script) = &new_script {
-                    c.media.shortform_script = script.clone();
-                }
-                c.qa_checks = processor::evaluate_qa(c);
+            let manual_qa = state.office.manual_qa;
+            if state.office.gemini_config.last_call_date != today {
+                state.office.gemini_config.calls_today = 0;
+                state.office.gemini_config.last_call_date = today.clone();
             }
-            state.office.push_log(
-                "강카피(Gemini)",
-                format!("✨ {} Gemini 2.5 Flash 고전환 카피·대본 업그레이드 완료", camp_id),
-                "success",
-            );
+            state.office.gemini_config.calls_today += 1;
+            let mut log_msg = format!("✨ {} Gemini 2.5 Flash 고전환 카피·대본 업그레이드 완료", camp_id);
+            let mut log_tone = "success";
+            if let Some(c) = state.office.campaigns.iter_mut().find(|c| c.id == camp_id) {
+                if matches!(
+                    c.status,
+                    CampaignStatus::InProgress
+                        | CampaignStatus::PendingQa
+                        | CampaignStatus::ReadyToPublish
+                        | CampaignStatus::NeedsReview
+                ) {
+                    if let Some(copy) = &new_copy {
+                        c.copy_draft = copy.clone();
+                    }
+                    if let Some(script) = &new_script {
+                        c.media.shortform_script = script.clone();
+                    }
+                    c.qa_checks = processor::evaluate_qa(c);
+                    let qa_passed = c.qa_checks.forbidden_words_ok
+                        && c.qa_checks.disclosure_tag_ok
+                        && c.qa_checks.link_health_ok
+                        && c.qa_checks.media_ready_ok;
+                    if !qa_passed {
+                        c.status = CampaignStatus::NeedsReview;
+                        log_msg = format!("⚠️ {} Gemini 원고 재검수 실패 — 검수 대기(NeedsReview)로 전환", camp_id);
+                        log_tone = "warn";
+                    } else if manual_qa && c.status == CampaignStatus::ReadyToPublish {
+                        c.status = CampaignStatus::NeedsReview;
+                        log_msg = format!("📝 {} Gemini 원고 도착 — 수동 검수 대기로 전환", camp_id);
+                        log_tone = "info";
+                    }
+                } else {
+                    log_msg = format!("ℹ️ {} 이미 발행 진행 중이어서 Gemini 원고 교체를 건너뛰었습니다", camp_id);
+                    log_tone = "info";
+                }
+            }
+            state.office.push_log("강카피(Gemini)", log_msg, log_tone);
             Ok(())
         })
         .await;

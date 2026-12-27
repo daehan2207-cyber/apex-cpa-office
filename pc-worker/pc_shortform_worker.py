@@ -286,10 +286,53 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
     return mp4_path
 
 
+def maybe_upload_youtube(bundle: dict, mp4_path: pathlib.Path) -> dict:
+    if os.environ.get("APEX_AUTO_YOUTUBE", "1") == "0":
+        return {"skipped": "APEX_AUTO_YOUTUBE=0"}
+    uploader = pathlib.Path(__file__).with_name("youtube_uploader.py")
+    has_secrets = pathlib.Path("client_secrets.json").exists() or any(pathlib.Path(".").glob("yt_token_*.json"))
+    if not uploader.exists() or not has_secrets:
+        return {"skipped": "youtube credentials not configured"}
+
+    title = f"{bundle.get('title', '핵심 특가 비교')} #Shorts"
+    copy = bundle.get("copy_draft", "")
+    url = bundle.get("tracking_url", "")
+    desc = f"{copy}\n\n👉 {url}\n※ 제휴마케팅 수수료가 지급될 수 있습니다."
+    privacy = os.environ.get("APEX_YOUTUBE_PRIVACY", "public")
+    account = str(bundle.get("youtube_account") or os.environ.get("APEX_YOUTUBE_ACCOUNT", "default"))
+    cmd = [
+        sys.executable,
+        str(uploader),
+        "--file",
+        str(mp4_path),
+        "--title",
+        title,
+        "--desc",
+        desc,
+        "--privacy",
+        privacy,
+        "--account",
+        account,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode == 0:
+        print(res.stdout.strip())
+        return {"ok": True, "account": account}
+    print(f"[YouTube 업로드 건너뜀/실패] {res.stderr.strip()}")
+    return {"ok": False, "error": res.stderr.strip()[:200]}
+
+
+def extract_auth_token(headers) -> str:
+    auth = headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return headers.get("X-Apex-Token", "").strip()
+
+
 class WebhookHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if WEBHOOK_TOKEN:
-            incoming = self.headers.get("X-Apex-Token", "")
+            incoming = extract_auth_token(self.headers)
             if not hmac.compare_digest(incoming, WEBHOOK_TOKEN):
                 self.send_response(401)
                 self.end_headers()
@@ -303,9 +346,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
         try:
             bundle = json.loads(raw.decode("utf-8"))
             out = render_shortform_mp4(bundle)
+            yt = maybe_upload_youtube(bundle, out)
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps({"ok": True, "mp4": str(out)}).encode("utf-8"))
+            self.wfile.write(json.dumps({"ok": True, "mp4": str(out), "youtube": yt}).encode("utf-8"))
         except Exception as exc:
             self.send_response(500)
             self.end_headers()

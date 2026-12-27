@@ -27,16 +27,18 @@
       color: var(--text);
       font-size: 14px;
       line-height: 1.5;
+      overflow-x: hidden;
     }
     .container { max-width: 1240px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
-    .subcard { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; min-width: 0; }
+    .subcard { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; min-width: 0; }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
     .split { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
     .pipeline-grid { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 8px; overflow-x: auto; }
     @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+    @media (max-width: 420px) { .container { padding: 10px; } .card { padding: 12px; } }
 
     button, select, input, textarea {
       font-family: inherit; font-size: 12px; color: var(--text);
@@ -460,7 +462,7 @@
     ];
 
     let auth = null, currentUser = null, pollTimer = null, appState = null;
-    let selectedStaffId = 'qa', selectedCampaignId = null, lastRenderedCardId = null, qaFilter = 'all';
+    let selectedStaffId = 'qa', selectedCampaignId = null, lastRenderedCardId = null, lastRenderedDetailKey = null, qaFilter = 'all';
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -744,13 +746,43 @@
 
       const c = appState.campaigns.find(x => x.id === selectedCampaignId) || appState.campaigns[0];
       if (!c) return;
-      if (lastRenderedCardId === c.id && document.getElementById('card-svg-box')) return;
+      const detailKey = `${c.id}|${c.status}|${c.copy_draft}|${JSON.stringify(c.publish_results || [])}`;
+      if (lastRenderedDetailKey === detailKey && document.getElementById('card-svg-box')) return;
+      const cardChanged = lastRenderedCardId !== c.id;
+      lastRenderedDetailKey = detailKey;
       lastRenderedCardId = c.id;
+
+      const deliveriesHtml = (c.publish_results || []).length ? `
+          <div class="subcard">
+            <strong>📡 채널별 발행 결과</strong>
+            <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+              ${(c.publish_results || []).map(r => `
+                <div class="row" style="font-size:12px; border-top:1px solid var(--border); padding-top:6px;">
+                  <div>
+                    <strong>${escapeHtml(r.channel)}</strong>
+                    <span class="tag">${escapeHtml(r.status)}</span>
+                    <div class="muted">${escapeHtml(r.detail || '')}</div>
+                  </div>
+                  ${(r.status === 'uncertain' || r.status === 'failed' || r.status === 'retry_scheduled') ? `
+                    <div class="row" style="gap:4px;">
+                      <button onclick="confirmDelivery('${escapeHtml(c.id)}', '${escapeHtml(r.channel)}', 'confirm_received')">수신 확인</button>
+                      <button onclick="confirmDelivery('${escapeHtml(c.id)}', '${escapeHtml(r.channel)}', 'confirm_missing')">미수신(재시도)</button>
+                    </div>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+      ` : '';
+
+      const existingSvg = (!cardChanged && document.getElementById('card-svg-box'))
+        ? document.getElementById('card-svg-box').innerHTML
+        : '<span class="muted">로딩 중...</span>';
 
       document.getElementById('qa-detail').innerHTML = `
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div>
-            <div class="muted">${escapeHtml(c.id)} · ${escapeHtml(c.category)}</div>
+            <div class="muted">${escapeHtml(c.id)} · ${escapeHtml(c.category)} · <span class="status-pill st-${c.status}">${statusLabel(c.status)}</span></div>
             <div style="font-weight:700; font-size:15px;">${escapeHtml(c.title)}</div>
           </div>
           <div class="subcard">
@@ -761,12 +793,13 @@
                 <button onclick="downloadBundle('${escapeHtml(c.id)}')">🎬 쇼츠 번들</button>
               </div>
             </div>
-            <div id="card-svg-box" class="card-preview"><span class="muted">로딩 중...</span></div>
+            <div id="card-svg-box" class="card-preview">${existingSvg}</div>
           </div>
           <div class="subcard">
             <strong>발행 원고</strong>
-            <div style="font-size:12px; margin-top:4px;">${escapeHtml(c.copy_draft)}</div>
+            <div style="font-size:12px; margin-top:4px; white-space:pre-wrap; word-break:break-word;">${escapeHtml(c.copy_draft)}</div>
           </div>
+          ${deliveriesHtml}
           <div class="subcard">
             <strong>🔗 동적 브릿지 퍼널</strong>
             <div class="muted" style="margin-top:4px;"><a href="/go/${encodeURIComponent(c.id)}" target="_blank" style="color:var(--link);">/go/${escapeHtml(c.id)} 열기 →</a></div>
@@ -777,7 +810,7 @@
           </div>
         </div>
       `;
-      loadCardSvgPreview(c.id);
+      if (cardChanged) loadCardSvgPreview(c.id);
     }
 
     function renderPool() {
@@ -844,6 +877,15 @@
     window.approveCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/approve`, { method: 'POST' }); await fetchState(); };
     window.fixCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/fix`, { method: 'POST' }); lastRenderedCardId = null; await fetchState(); };
     window.rejectCampaign = async (id) => { await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/reject`, { method: 'POST' }); await fetchState(); };
+    window.confirmDelivery = async (id, channel, action) => {
+      await apiFetch(`/api/campaigns/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(channel)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      lastRenderedDetailKey = null;
+      await fetchState();
+    };
     window.togglePoolAccount = async (id) => { await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}/toggle`, { method: 'POST' }); await fetchState(); };
     window.deletePoolAccount = async (id) => { await apiFetch(`/api/channel-pool/${encodeURIComponent(id)}`, { method: 'DELETE' }); await fetchState(); };
 

@@ -34,6 +34,8 @@ pub struct SavedOffice {
     pub office: OfficeState,
     pub credentials: Credentials,
     pub seen_feed_links: BTreeSet<String>,
+    #[serde(default)]
+    pub seen_postback_txs: BTreeSet<String>,
 }
 
 pub struct DurableOffice {
@@ -346,6 +348,7 @@ mod tests {
             office: OfficeState::new(false, String::new(), String::new()),
             credentials: Credentials::default(),
             seen_feed_links: Default::default(),
+            seen_postback_txs: Default::default(),
         };
         let backend = Backend::Local(LocalStore::open(path.clone()).unwrap());
         let office = DurableOffice::open_backend(backend, initial.clone())

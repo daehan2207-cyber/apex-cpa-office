@@ -409,6 +409,16 @@ impl OfficeState {
             .and_then(|c| c.affiliate_url.clone())
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty())
+            .map(|u| {
+                let lower = u.to_ascii_lowercase();
+                if lower.contains("subid=") || lower.contains("sub_id=") || lower.contains("aff_sub=") {
+                    u
+                } else if u.contains('?') {
+                    format!("{u}&subid={sub_id}")
+                } else {
+                    format!("{u}?subid={sub_id}")
+                }
+            })
             .unwrap_or_else(|| {
                 format!(
                     "https://go.apex-cpa.kr/r/{}?subid={}",

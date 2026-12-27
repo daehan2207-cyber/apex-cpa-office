@@ -171,6 +171,8 @@ pub struct GeminiConfig {
     pub key_set: bool,
     pub daily_limit: u32,
     pub calls_today: u32,
+    #[serde(default)]
+    pub last_call_date: String,
 }
 
 impl Default for GeminiConfig {
@@ -180,6 +182,7 @@ impl Default for GeminiConfig {
             key_set: false,
             daily_limit: 30,
             calls_today: 0,
+            last_call_date: String::new(),
         }
     }
 }
