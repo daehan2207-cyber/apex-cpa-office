@@ -375,7 +375,7 @@ def generate_scene_overlays(
         # 제품 하단 경계에 얹히는 슬림한 프로스트 글래스 배지 1개
         tw = min(880, max(440, len(text) * 28 + 110))
         x0 = (W - tw) // 2
-        y0, y1 = 1230, 1300
+        y0, y1 = 1150, 1220
         draw.rounded_rectangle([x0, y0, x0 + tw, y1], radius=35, fill=(12, 17, 28, 195), outline=(255, 255, 255, 55), width=2)
         draw.ellipse([x0 + 24, y0 + 25, x0 + 44, y0 + 45], fill=accent)
         draw.text((W // 2 + 12, (y0 + y1) // 2), text, font=f_pill, fill=(248, 250, 252, 255), anchor="mm")
@@ -838,7 +838,7 @@ def render_shortform_mp4(bundle: dict) -> pathlib.Path:
         f"[v1][2:v]overlay=0:0:enable='between(t,5.0,10.5)'[v2];"
         f"[v2][3:v]overlay=0:0:enable='gte(t,10.5)'[v3];"
         f"[v3]drawbox=x=0:y=0:w='min(iw,iw*t/{total_dur:.2f})':h=5:color=#34d399@0.9:t=fill,"
-        f"subtitles='{srt_escaped}':force_style='Fontsize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=58'[vout];"
+        f"subtitles='{srt_escaped}':force_style='Fontsize=17,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=50'[vout];"
         f"{audio_chain}"
     ).rstrip(";")
 
