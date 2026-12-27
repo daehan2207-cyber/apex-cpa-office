@@ -1,0 +1,182 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaffMember {
+    pub id: String,
+    pub is_ceo: bool,
+    pub name: String,
+    pub avatar: String,
+    pub role: String,
+    /// -1: 총괄(CEO), 0: 오퍼 탐색, 1: 카피/소재, 2: 미디어 제작, 3: 트래킹, 4: 검수·발행, 5: 성과 분석
+    pub stage: i32,
+    pub status: String,
+    pub tasks_done: u64,
+    pub efficiency: u8,
+    pub skills: Vec<String>,
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CampaignStatus {
+    InProgress,
+    PendingQa,
+    Published,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QaChecklist {
+    pub forbidden_words_ok: bool,
+    pub disclosure_tag_ok: bool,
+    pub link_health_ok: bool,
+    pub media_ready_ok: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaAssets {
+    pub card_headline: String,
+    pub card_subtext: String,
+    pub shortform_script: String,
+    pub srt_subtitles: String,
+    pub rendered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishChannelsConfig {
+    pub telegram_enabled: bool,
+    pub telegram_chat_id: String,
+    pub telegram_bot_token_set: bool,
+    pub wp_enabled: bool,
+    pub wp_site_url: String,
+    pub wp_username: String,
+    pub wp_app_password_set: bool,
+    pub wp_post_status: String,
+    pub webhook_enabled: bool,
+    pub webhook_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishResult {
+    pub channel: String,
+    pub success: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Campaign {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub payout: u64,
+    pub epc: u64,
+    pub channels: Vec<String>,
+    /// 0..5 (0: 탐색, 1: 카피, 2: 미디어, 3: 트래킹, 4: 검수, 5: 발행완료)
+    pub stage: u8,
+    pub status: CampaignStatus,
+    pub sub_id: String,
+    pub tracking_url: String,
+    pub copy_draft: String,
+    pub media: MediaAssets,
+    pub qa_checks: QaChecklist,
+    pub publish_results: Vec<PublishResult>,
+    pub created_at: String,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfficeLog {
+    pub time: String,
+    pub actor: String,
+    pub message: String,
+    /// info | success | warn | error
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OfficeStats {
+    pub published: u64,
+    pub rejected: u64,
+    pub external_sent: u64,
+    pub media_generated: u64,
+    pub revenue: u64,
+    pub clicks: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoScheduleConfig {
+    pub enabled: bool,
+    pub feed_url: String,
+    pub daily_limit: u32,
+    pub interval_minutes: u64,
+    pub published_today: u32,
+    pub last_run_at: Option<String>,
+    pub last_feed_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfficeState {
+    pub running: bool,
+    pub manual_qa: bool,
+    pub speed_ms: u64,
+    pub next_offer_idx: usize,
+    pub campaign_seq: u64,
+    pub staff: Vec<StaffMember>,
+    pub campaigns: Vec<Campaign>,
+    pub logs: Vec<OfficeLog>,
+    pub stats: OfficeStats,
+    pub publish_config: PublishChannelsConfig,
+    pub auto_schedule: AutoScheduleConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EngineConfigPayload {
+    pub manual_qa: Option<bool>,
+    pub speed_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InjectOfferPayload {
+    pub title: Option<String>,
+    pub category: Option<String>,
+    pub payout: Option<u64>,
+    pub epc: Option<u64>,
+    pub affiliate_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HireStaffPayload {
+    pub name: String,
+    pub role: String,
+    pub stage: i32,
+    pub skills: Vec<String>,
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateStaffPayload {
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatePublishConfigPayload {
+    pub telegram_enabled: Option<bool>,
+    pub telegram_chat_id: Option<String>,
+    pub telegram_bot_token: Option<String>,
+    pub wp_enabled: Option<bool>,
+    pub wp_site_url: Option<String>,
+    pub wp_username: Option<String>,
+    pub wp_app_password: Option<String>,
+    pub wp_post_status: Option<String>,
+    pub webhook_enabled: Option<bool>,
+    pub webhook_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateAutoSchedulePayload {
+    pub enabled: Option<bool>,
+    pub feed_url: Option<String>,
+    pub daily_limit: Option<u32>,
+    pub interval_minutes: Option<u64>,
+}

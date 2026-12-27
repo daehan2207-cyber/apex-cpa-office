@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "dev-seeker-n3zd3",
+    "production": "dev-seeker-n3zd3"
+  }
+}
